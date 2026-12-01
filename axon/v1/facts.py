@@ -43,7 +43,7 @@ class BindingFact:
 
 @dataclass
 class IncludeFact:
-    prefix: str  # url prefix the module is mounted under, e.g. "api/v1"
+    prefix: str | None  # None when a mount prefix is only known at runtime
     module: str  # dotted module as written, e.g. "orders.urls"
     line: int
     symbol: str = ""

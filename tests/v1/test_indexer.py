@@ -44,6 +44,98 @@ def test_disconnected_generated_client_is_linked(monorepo_snap):
     assert "/v1/charges/{charge_id}" in targets
 
 
+def test_explicit_registrations_match_fastapi_runtime(tmp_path):
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    (tmp_path / "axon.yaml").write_text(
+        "version: 1\nrepo: demo\nservices:\n  - id: catalog\n"
+        "    roots: [svc]\n    language: python\n"
+    )
+    svc = tmp_path / "svc"
+    svc.mkdir()
+    source = """from fastapi import APIRouter, FastAPI
+api = FastAPI()
+router = APIRouter(prefix="/v1")
+
+async def status(): return {"ok": True}
+
+router.add_api_route("/status", status, methods=["GET", "POST"], operation_id="statusProbe")
+
+@router.get("/control")
+def control(): return {}
+
+api.include_router(router=router)
+"""
+    (svc / "routes.py").write_text(source)
+    namespace = {}
+    exec(compile(source, "svc/routes.py", "exec"), namespace)
+    api = namespace["api"]
+    assert isinstance(api, FastAPI)
+    # Inspect the actual registered handlers and exercise the mounted routes.
+    from fastapi.routing import APIRoute
+
+    runtime = {
+        (method.lower(), route.path): (
+            route.endpoint.__name__,
+            route.operation_id or route.endpoint.__name__,
+        )
+        for route in namespace["router"].routes
+        if isinstance(route, APIRoute)
+        for method in route.methods
+    }
+    with TestClient(api) as client:
+        for method, path in runtime:
+            assert client.request(method, path).status_code == 200
+    assert set(runtime) == {("get", "/v1/status"), ("post", "/v1/status"), ("get", "/v1/control")}
+    snapshot, _ = index_repo(str(tmp_path))
+    indexed = {}
+    for ep in snapshot.by_kind(NodeKind.API_ENDPOINT):
+        handler = snapshot.handler_of(ep.id)
+        assert handler is not None and handler.file == "svc/routes.py"
+        assert "def " + handler.name + "(" in source.splitlines()[handler.line_start - 1]
+        indexed[ep.props["method"].lower(), ep.props["path"]] = (
+            handler.name,
+            ep.props["operation_id"],
+        )
+    assert indexed == runtime
+
+
+def test_unknown_mount_prefix_never_produces_an_unmounted_route(tmp_path):
+    (tmp_path / "axon.yaml").write_text(
+        "version: 1\nrepo: demo\nservices:\n  - id: svc\n    roots: [api]\n    language: python\n"
+    )
+    api = tmp_path / "api"
+    api.mkdir()
+    (api / "routes.py").write_text(
+        "from fastapi import APIRouter, FastAPI\napp = FastAPI()\n"
+        "router = APIRouter()\ndef status(): pass\n"
+        "router.add_api_route('/status', status)\n"
+        "app.include_router(router=router, prefix=get_prefix())\n"
+        'app.include_router(router=router, prefix=f"/{get_prefix()}")\n'
+        "app.include_router(router=router, prefix='/known')\n"
+    )
+    snapshot, _ = index_repo(str(tmp_path))
+    assert _eps(snapshot) == {("svc", "GET", "/known/status")}
+
+
+def test_explicit_fastapi_route_keeps_registration_and_handler_locations(fixtures):
+    root = fixtures.parent / "evals" / "python-fastapi-router"
+    snapshot, _ = index_repo(str(root))
+    ep = next(
+        e
+        for e in snapshot.by_kind(NodeKind.API_ENDPOINT)
+        if e.props["method"] == "GET" and e.props["path"] == "/internal/v1/ops/checks/status"
+    )
+    assert ep.file == "services/orders/app.py"
+    assert "checks.add_api_route(" in (root / ep.file).read_text().splitlines()[ep.line_start - 1]
+    handler = snapshot.handler_of(ep.id)
+    assert handler is not None and handler.file == "services/orders/checks.py"
+    assert (root / handler.file).read_text().splitlines()[
+        handler.line_start - 1
+    ] == "def check_catalog():"
+
+
 def test_django_routes(fixtures):
     snap, _ = index_repo(str(fixtures / "django_app"))
     eps = _eps(snap)

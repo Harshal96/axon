@@ -1,7 +1,9 @@
 """Eval fixture: FastAPI handler calling another service (parser input only)."""
 
 import requests
-from fastapi import FastAPI
+from fastapi import APIRouter, FastAPI
+
+from .checks import check_catalog
 
 app = FastAPI()
 
@@ -18,3 +20,10 @@ def create_order(item_id):
         json=reservation,
     )
     return resp.json()
+
+
+checks = APIRouter(prefix="/checks")
+checks.add_api_route("/status", check_catalog, methods=["GET", "POST"], operation_id="checkCatalog")
+platform = APIRouter(prefix="/v1")
+platform.include_router(checks, prefix="/ops")
+app.include_router(platform, prefix="/internal")

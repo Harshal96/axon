@@ -12,6 +12,7 @@ import posixpath
 import re
 import threading
 import warnings
+from dataclasses import dataclass
 from urllib.parse import urljoin
 
 from axon.v1.facts import (
@@ -121,12 +122,25 @@ def _first_str_arg(call: ast.Call) -> str:
     return ""
 
 
+@dataclass(frozen=True)
+class _FastAPIRouter:
+    prefix: str | None
+
+
+@dataclass(frozen=True)
+class _RouteHandler:
+    qualified: str
+
+
 class _Visitor(ast.NodeVisitor):
     def __init__(self, facts: FileFacts) -> None:
         self.facts = facts
         self.stack: list[str] = []  # qualified scope stack
         self.scope_kinds: list[str] = []
         self.router_prefixes: dict[str, str] = {}  # var name -> prefix
+        self.module_handlers: dict[str, _RouteHandler] = {}
+        # Imported names, defined handlers and router instances in their lexical scope.
+        self.route_bindings: dict[tuple[str, str], str | _RouteHandler | _FastAPIRouter | None] = {}
         self.url_prefixes: list[str] = [""]
         self.frameworks: dict[str, str] = {}
         self.strings: dict[tuple[str, str], str] = {}
@@ -147,8 +161,18 @@ class _Visitor(ast.NodeVisitor):
     def _caller(self) -> str:
         return ".".join(self.stack)
 
+    def visit_Module(self, node: ast.Module) -> None:
+        # App factories may refer to globals declared after the factory itself.
+        self.module_handlers = {
+            stmt.name: _RouteHandler(stmt.name)
+            for stmt in node.body
+            if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef))
+        }
+        self.generic_visit(node)
+
     def visit_ClassDef(self, node: ast.ClassDef) -> None:
         q = self._qual(node.name)
+        self.route_bindings[self._caller(), node.name] = None
         self.facts.symbols.append(
             SymFact(q, node.name, "CLASS", node.lineno, node.end_lineno or node.lineno)
         )
@@ -223,9 +247,14 @@ class _Visitor(ast.NodeVisitor):
         self.facts.symbols.append(
             SymFact(q, node.name, kind, node.lineno, node.end_lineno or node.lineno, sig, params)
         )
+        self.route_bindings[self._caller(), node.name] = _RouteHandler(q)
         self.function_params[q] = params + [a.arg for a in node.args.kwonlyargs]
         if node.args.kwarg:
             self.function_params[q].append(node.args.kwarg.arg)
+        for name in self.function_params[q]:
+            self.route_bindings[q, name] = None
+        if node.args.vararg:
+            self.route_bindings[q, node.args.vararg.arg] = None
         for arg in node.args.posonlyargs + node.args.args + node.args.kwonlyargs:
             if arg.annotation and (annotation := _dotted(arg.annotation)):
                 self.facts.bindings.append(BindingFact(arg.arg, annotation, q, node.lineno))
@@ -557,7 +586,42 @@ class _Visitor(ast.NodeVisitor):
             return "call:" + _dotted(node.func) if _dotted(node.func) else ""
         return _dotted(node)
 
+    def _route_binding(self, name: str) -> str | _RouteHandler | _FastAPIRouter | None:
+        for depth in range(len(self.stack), -1, -1):
+            key = (".".join(self.stack[:depth]), name)
+            if key in self.route_bindings:
+                return self.route_bindings[key]
+        return self.module_handlers.get(name) if self.stack else None
+
+    def _fastapi_router(self, value: ast.expr) -> _FastAPIRouter | None:
+        if not isinstance(value, ast.Call):
+            return None
+        name, dot, tail = _dotted(value.func).partition(".")
+        imported = self._route_binding(name)
+        if not isinstance(imported, str):
+            return None
+        constructor = imported + dot + tail
+        if constructor in {"fastapi.FastAPI", "fastapi.applications.FastAPI"}:
+            return _FastAPIRouter("")
+        if constructor not in {
+            "fastapi.APIRouter",
+            "fastapi.routing.APIRouter",
+        }:
+            return None
+        if any(kw.arg is None for kw in value.keywords):
+            return _FastAPIRouter(None)
+        prefix = next((kw.value for kw in value.keywords if kw.arg == "prefix"), None)
+        if prefix is None:
+            return _FastAPIRouter("")
+        if isinstance(prefix, ast.Constant) and isinstance(prefix.value, str):
+            return _FastAPIRouter(prefix.value)
+        return _FastAPIRouter(None)
+
     def visit_Assign(self, node: ast.Assign) -> None:
+        router = self._fastapi_router(node.value)
+        for target in node.targets:
+            if isinstance(target, ast.Name):
+                self.route_bindings[self._caller(), target.id] = router
         if any(
             isinstance(t, ast.Subscript) and _str_const(t.slice) == "DJANGO_SETTINGS_MODULE"
             for t in node.targets
@@ -899,13 +963,28 @@ class _Visitor(ast.NodeVisitor):
     def _include_router(self, node: ast.Call, dotted: str) -> None:
         if not dotted.endswith("include_router"):
             return
-        prefix = next((self._string(kw.value) for kw in node.keywords if kw.arg == "prefix"), "")
-        if node.args and (target := _dotted(node.args[0])):
-            self.facts.includes.append(
-                IncludeFact(
-                    prefix, target, node.lineno, kind="fastapi", router=dotted.rsplit(".", 1)[0]
-                )
-            )
+        kwargs = {kw.arg: kw.value for kw in node.keywords}
+        target = node.args[0] if node.args else kwargs.get("router")
+        if target is None or not (child := _dotted(target)):
+            return
+        prefix: str | None = ""
+        if "prefix" in kwargs:
+            expr = kwargs["prefix"]
+            if isinstance(expr, ast.Constant) and isinstance(expr.value, str):
+                prefix = expr.value
+            else:
+                resolved = self._string(expr)
+                # _string also supplies symbolic URL templates for outbound calls.
+                prefix = resolved if resolved and "{" not in resolved else None
+        elif None in kwargs:
+            prefix = None
+        owner = dotted.rsplit(".", 1)[0]
+        router = self._route_binding(owner)
+        if isinstance(router, _FastAPIRouter) and prefix is not None:
+            prefix = join_paths(router.prefix, prefix) if router.prefix is not None else None
+        self.facts.includes.append(
+            IncludeFact(prefix, child, node.lineno, kind="fastapi", router=owner)
+        )
 
     def _drf_registration(self, node: ast.Call, dotted: str) -> None:
         owner, _, method = dotted.rpartition(".")
@@ -952,7 +1031,9 @@ class _Visitor(ast.NodeVisitor):
 
     def _registered_route(self, node: ast.Call, dotted: str) -> None:
         leaf = dotted.rsplit(".", 1)[-1]
-        if leaf == "add_url_rule" and node.args:
+        if leaf == "add_api_route":
+            self._fastapi_registration(node)
+        elif leaf == "add_url_rule" and node.args:
             handler = next((_dotted(kw.value) for kw in node.keywords if kw.arg == "view_func"), "")
             if not handler and len(node.args) > 2:
                 handler = _dotted(node.args[2])
@@ -977,6 +1058,75 @@ class _Visitor(ast.NodeVisitor):
                         "aiohttp",
                     )
                 )
+
+    def _fastapi_registration(self, node: ast.Call) -> None:
+        if not isinstance(node.func, ast.Attribute) or not isinstance(node.func.value, ast.Name):
+            return
+        owner = node.func.value.id
+        router = self._route_binding(owner)
+        if not isinstance(router, _FastAPIRouter) or router.prefix is None or len(node.args) > 2:
+            return
+        kwargs = {kw.arg: kw.value for kw in node.keywords}
+        if (
+            None in kwargs
+            or (node.args and "path" in kwargs)
+            or (len(node.args) == 2 and "endpoint" in kwargs)
+        ):
+            return
+        path = node.args[0] if node.args else kwargs.get("path")
+        endpoint = node.args[1] if len(node.args) == 2 else kwargs.get("endpoint")
+        if (
+            not isinstance(path, ast.Constant)
+            or not isinstance(path.value, str)
+            or (path.value and not path.value.startswith("/"))
+            or endpoint is None
+        ):
+            return
+        # Calls, subscripts and other computed handlers cannot identify a definition.
+        root = endpoint
+        while isinstance(root, ast.Attribute):
+            root = root.value
+        if not isinstance(root, ast.Name):
+            return
+        binding = self._route_binding(root.id)
+        if isinstance(binding, _RouteHandler) and isinstance(endpoint, ast.Name):
+            handler = binding.qualified
+        elif isinstance(binding, str):
+            handler = binding + _dotted(endpoint)[len(root.id) :]
+        else:
+            return
+        methods = ["GET"]
+        explicit = kwargs.get("methods")
+        if explicit is not None and not (
+            isinstance(explicit, ast.Constant) and explicit.value is None
+        ):
+            if not isinstance(explicit, (ast.List, ast.Tuple, ast.Set)):
+                return
+            methods = []
+            for element in explicit.elts:
+                if not isinstance(element, ast.Constant) or not isinstance(element.value, str):
+                    return
+                methods.append(element.value.upper())
+        operation_id = handler.rsplit(".", 1)[-1]
+        operation = kwargs.get("operation_id")
+        if operation is not None:
+            operation_id = (
+                operation.value
+                if isinstance(operation, ast.Constant) and isinstance(operation.value, str)
+                else ""
+            )
+        for method in dict.fromkeys(methods):
+            self.facts.routes.append(
+                RouteFact(
+                    method,
+                    join_paths(router.prefix, path.value),
+                    handler,
+                    node.lineno,
+                    "fastapi",
+                    router=owner,
+                    operation_id=operation_id,
+                )
+            )
 
     def _django_route(self, node: ast.Call, dotted: str) -> None:
         leaf = dotted.rsplit(".", 1)[-1]
@@ -1291,9 +1441,10 @@ class _Visitor(ast.NodeVisitor):
     def visit_Import(self, node: ast.Import) -> None:
         for a in node.names:
             self.facts.imports.append(a.name)
-            self.facts.import_map[a.asname or a.name.split(".")[0]] = (
-                a.name if a.asname else a.name.split(".")[0]
-            )
+            name = a.asname or a.name.split(".")[0]
+            imported = a.name if a.asname else name
+            self.facts.import_map[name] = imported
+            self.route_bindings[self._caller(), name] = imported
 
     def visit_ImportFrom(self, node: ast.ImportFrom) -> None:
         module = node.module or ""
@@ -1305,9 +1456,10 @@ class _Visitor(ast.NodeVisitor):
         if module:
             self.facts.imports.append(module)
         for alias in node.names:
-            self.facts.import_map[alias.asname or alias.name] = ".".join(
-                filter(None, [module, alias.name])
-            )
+            name = alias.asname or alias.name
+            imported = ".".join(filter(None, [module, alias.name]))
+            self.facts.import_map[name] = imported
+            self.route_bindings[self._caller(), name] = imported
 
 
 def parse_python(path: str, text: str) -> FileFacts:

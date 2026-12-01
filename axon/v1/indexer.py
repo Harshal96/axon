@@ -804,7 +804,7 @@ def _effective_routes(all_facts: list[FileFacts]) -> dict[str, list[RouteFact]]:
         return ranked[0], router
 
     routes: dict[tuple[str, str], list[RouteFact]] = {}
-    mounts: dict[tuple[str, str], list[tuple[tuple[str, str], str]]] = {}
+    mounts: dict[tuple[str, str], list[tuple[tuple[str, str], str | None]]] = {}
     included: set[tuple[str, str]] = set()
 
     def actions(path: str, name: str, seen: set[tuple[str, str]]) -> dict[str, RouteFact]:
@@ -870,12 +870,14 @@ def _effective_routes(all_facts: list[FileFacts]) -> dict[str, list[RouteFact]]:
     result: dict[str, list[RouteFact]] = {f.path: [] for f in all_facts}
     expanded: set[tuple[str, str]] = set()
 
-    def expand(key: tuple[str, str], prefix: str, seen: set[tuple[str, str]]) -> None:
+    def expand(key: tuple[str, str], prefix: str | None, seen: set[tuple[str, str]]) -> None:
         expanded.add(key)
-        for route in routes.get(key, []):
-            result[key[0]].append(
-                replace(route, path=join_paths(prefix, route.path)) if prefix else route
-            )
+        # Traverse unknown mounts too so the child never falls back to a bare path.
+        if prefix is not None:
+            for route in routes.get(key, []):
+                result[key[0]].append(
+                    replace(route, path=join_paths(prefix, route.path)) if prefix else route
+                )
         if len(seen) >= 16:
             facts = facts_by_path.get(key[0])
             if facts is not None and mounts.get(key):
@@ -890,7 +892,10 @@ def _effective_routes(all_facts: list[FileFacts]) -> dict[str, list[RouteFact]]:
             return
         for child, mount in mounts.get(key, []):
             if child not in seen:
-                expand(child, join_paths(prefix, mount), seen | {child})
+                joined = (
+                    join_paths(prefix, mount) if prefix is not None and mount is not None else None
+                )
+                expand(child, joined, seen | {child})
 
     keys = dict.fromkeys([*routes, *mounts])
     named_lists = {(f.path, name) for f in all_facts for name in f.pattern_routes}
