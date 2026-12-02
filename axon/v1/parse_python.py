@@ -12,6 +12,8 @@ import posixpath
 import re
 import threading
 import warnings
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 from urllib.parse import urljoin
 
@@ -122,9 +124,10 @@ def _first_str_arg(call: ast.Call) -> str:
     return ""
 
 
-@dataclass(frozen=True)
+@dataclass
 class _FastAPIRouter:
     prefix: str | None
+    has_builtin_router: bool = False
 
 
 @dataclass(frozen=True)
@@ -481,6 +484,8 @@ class _Visitor(ast.NodeVisitor):
                 )
             else:
                 self.visit(item.context_expr)
+                if item.optional_vars is not None:
+                    self.visit(item.optional_vars)
         for stmt in node.body:
             self.visit(stmt)
 
@@ -594,6 +599,10 @@ class _Visitor(ast.NodeVisitor):
         return self.module_handlers.get(name) if self.stack else None
 
     def _fastapi_router(self, value: ast.expr) -> _FastAPIRouter | None:
+        if isinstance(value, ast.Name):
+            binding = self._route_binding(value.id)
+            if isinstance(binding, _FastAPIRouter) and binding.has_builtin_router:
+                return binding
         if not isinstance(value, ast.Call):
             return None
         name, dot, tail = _dotted(value.func).partition(".")
@@ -602,7 +611,7 @@ class _Visitor(ast.NodeVisitor):
             return None
         constructor = imported + dot + tail
         if constructor in {"fastapi.FastAPI", "fastapi.applications.FastAPI"}:
-            return _FastAPIRouter("")
+            return _FastAPIRouter("", has_builtin_router=True)
         if constructor not in {
             "fastapi.APIRouter",
             "fastapi.routing.APIRouter",
@@ -616,6 +625,73 @@ class _Visitor(ast.NodeVisitor):
         if isinstance(prefix, ast.Constant) and isinstance(prefix.value, str):
             return _FastAPIRouter(prefix.value)
         return _FastAPIRouter(None)
+
+    def visit_Attribute(self, node: ast.Attribute) -> None:
+        if (
+            node.attr == "router"
+            and isinstance(node.ctx, (ast.Store, ast.Del))
+            and isinstance(node.value, ast.Name)
+        ):
+            name = node.value.id
+            app = self._route_binding(name)
+            if isinstance(app, _FastAPIRouter):
+                # An attribute write also replaces the router seen through aliases.
+                app.has_builtin_router = False
+        self.generic_visit(node)
+
+    def visit_Name(self, node: ast.Name) -> None:
+        if isinstance(node.ctx, (ast.Store, ast.Del)):
+            self.route_bindings[self._caller(), node.id] = None
+
+    @contextmanager
+    def _local_route_names(self, names: set[str]) -> Iterator[None]:
+        scope = self._caller()
+        targets = {(scope, name) for name in names}
+        saved = {key: self.route_bindings[key] for key in targets if key in self.route_bindings}
+        try:
+            yield
+        finally:
+            for key in targets:
+                self.route_bindings.pop(key, None)
+            self.route_bindings.update(saved)
+
+    def _comprehension(
+        self, node: ast.ListComp | ast.SetComp | ast.GeneratorExp | ast.DictComp
+    ) -> None:
+        names = {
+            name.id
+            for gen in node.generators
+            for name in ast.walk(gen.target)
+            if isinstance(name, ast.Name) and isinstance(name.ctx, ast.Store)
+        }
+        with self._local_route_names(names):
+            for gen in node.generators:
+                self.visit(gen.iter)
+                self.visit(gen.target)
+                for condition in gen.ifs:
+                    self.visit(condition)
+            if isinstance(node, ast.DictComp):
+                self.visit(node.key)
+                self.visit(node.value)
+            else:
+                self.visit(node.elt)
+
+    visit_ListComp = visit_SetComp = visit_GeneratorExp = visit_DictComp = _comprehension
+
+    def visit_Lambda(self, node: ast.Lambda) -> None:
+        self.visit(node.args)  # Defaults are evaluated in the enclosing scope.
+        names = {arg.arg for arg in ast.iter_child_nodes(node.args) if isinstance(arg, ast.arg)}
+        with self._local_route_names(names):
+            for name in names:
+                self.route_bindings[self._caller(), name] = None
+            self.visit(node.body)
+
+    def visit_ExceptHandler(self, node: ast.ExceptHandler) -> None:
+        if node.name:
+            self.route_bindings[self._caller(), node.name] = None
+        self.generic_visit(node)
+        if node.name:  # Python clears the exception target after the handler.
+            self.route_bindings[self._caller(), node.name] = None
 
     def visit_Assign(self, node: ast.Assign) -> None:
         router = self._fastapi_router(node.value)
@@ -773,7 +849,11 @@ class _Visitor(ast.NodeVisitor):
                 for t in node.targets:
                     if isinstance(t, ast.Name):
                         self.router_prefixes[t.id] = prefix
-        self.generic_visit(node)
+        self.visit(node.value)
+        for target in node.targets:
+            # Direct assignments were bound above. Nested targets can shadow a known app.
+            if not isinstance(target, ast.Name):
+                self.visit(target)
 
     # -- calls ---------------------------------------------------------------
     def visit_Call(self, node: ast.Call) -> None:
@@ -1060,11 +1140,23 @@ class _Visitor(ast.NodeVisitor):
                 )
 
     def _fastapi_registration(self, node: ast.Call) -> None:
-        if not isinstance(node.func, ast.Attribute) or not isinstance(node.func.value, ast.Name):
+        if not isinstance(node.func, ast.Attribute):
             return
-        owner = node.func.value.id
+        receiver = node.func.value
+        if isinstance(receiver, ast.Name):
+            owner = receiver.id
+        elif (
+            isinstance(receiver, ast.Attribute)
+            and receiver.attr == "router"
+            and isinstance(receiver.value, ast.Name)
+        ):
+            owner = receiver.value.id
+        else:
+            return
         router = self._route_binding(owner)
         if not isinstance(router, _FastAPIRouter) or router.prefix is None or len(node.args) > 2:
+            return
+        if isinstance(receiver, ast.Attribute) and not router.has_builtin_router:
             return
         kwargs = {kw.arg: kw.value for kw in node.keywords}
         if (

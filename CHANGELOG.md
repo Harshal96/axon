@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Discover endpoints registered through a FastAPI app's built-in router with
+  `app.router.add_api_route(...)`. Re-index to include them in existing catalogs.
+
 - Ask: prefer a primary self-hosted OpenAI-compatible generative
   endpoint with an optional generative fallback used only on
   connection, timeout, rate-limit, or 5xx failures

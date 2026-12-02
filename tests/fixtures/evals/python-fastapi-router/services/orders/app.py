@@ -27,3 +27,4 @@ checks.add_api_route("/status", check_catalog, methods=["GET", "POST"], operatio
 platform = APIRouter(prefix="/v1")
 platform.include_router(checks, prefix="/ops")
 app.include_router(platform, prefix="/internal")
+app.router.add_api_route("/ready", check_catalog, operation_id="readyProbe")
