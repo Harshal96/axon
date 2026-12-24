@@ -33,9 +33,10 @@ from axon.v1.facts import (
     route_specificity,
 )
 from axon.v1.factscache import cache_dir, cache_key, load_facts, store_facts
-from axon.v1.fingerprints import INDEXER_FINGERPRINT, JS_LANGUAGES, PARSER_FINGERPRINTS
+from axon.v1.fingerprints import INDEXER_FINGERPRINT, PARSER_FINGERPRINTS
 from axon.v1.graph import GraphSnapshot
 from axon.v1.indexstate import FileState
+from axon.v1.js_modules import IMPORT_CALL_RULE, resolve_module_calls
 from axon.v1.models import (
     GRAPH_SCHEMA_VERSION,
     Confidence,
@@ -47,12 +48,14 @@ from axon.v1.models import (
     client_node_id,
     endpoint_node_id,
     file_node_id,
+    is_graphql,
     repo_node_id,
     service_node_id,
     spec_node_id,
     symbol_node_id,
 )
 from axon.v1.parse_go import parse_go
+from axon.v1.parse_graphql import parse_graphql
 from axon.v1.parse_java import parse_java
 from axon.v1.parse_javascript import parse_javascript
 from axon.v1.parse_python import parse_python
@@ -66,6 +69,7 @@ from axon.v1.servicemap import (
     owner_of,
     service_map_fingerprint,
 )
+from axon.v1.source_languages import GRAPHQL_SUFFIXES, JS_TS_SUFFIXES, is_source_path
 from axon.v1.swagger import parse_swagger_file
 
 logger = logging.getLogger(__name__)
@@ -74,7 +78,8 @@ PARSERS = {
     ".py": parse_python,
     ".java": parse_java,
     ".go": parse_go,
-    **dict.fromkeys(JS_LANGUAGES, parse_javascript),
+    **dict.fromkeys(JS_TS_SUFFIXES, parse_javascript),
+    **dict.fromkeys(GRAPHQL_SUFFIXES, parse_graphql),
 }
 # Bump the version for a suffix whenever that parser's extraction
 # behavior changes; cached facts under the old version are orphaned.
@@ -159,8 +164,8 @@ def _is_test_path(rel: str) -> bool:
         return True
     if name.startswith("test_") and name.endswith(".py"):
         return True
-    suffix = Path(name).suffix
-    if suffix in JS_LANGUAGES and name.removesuffix(suffix).endswith((".test", ".spec", ".d")):
+    stem, _, ext = name.rpartition(".")
+    if "." + ext in JS_TS_SUFFIXES and stem.endswith((".test", ".spec")):
         return True
     if name.endswith(
         ("_test.py", "_tests.py", "_test.go", "Test.java", "Tests.java", "TestCase.java", "IT.java")
@@ -189,7 +194,7 @@ def collect_files(root: Path, sm: ServiceMap) -> list[str]:
                 if not is_ignored(sm, rel)
                 and (root / rel).is_file()
                 and (
-                    Path(rel).suffix in PARSERS
+                    is_source_path(Path(rel))
                     or _is_spec(rel)
                     or Path(rel).name in {"swagger.cfg", "BUILD", "BUILD.bazel"}
                 )
@@ -211,7 +216,7 @@ def collect_files(root: Path, sm: ServiceMap) -> list[str]:
             if is_ignored(sm, rel):
                 continue
             if (
-                Path(f).suffix in PARSERS
+                is_source_path(Path(f))
                 or _is_spec(rel)
                 or f in {"swagger.cfg", "BUILD", "BUILD.bazel"}
             ):
@@ -244,7 +249,9 @@ def _parse_one(
         key = cache_key(suffix, PARSER_VERSIONS[suffix], raw)
         hit = load_facts(key, Path(cache_base))
         if hit is not None and not any(d.severity == "file-degraded" for d in hit.diagnostics):
-            hit.path = rel  # only FileFacts carries the path; safe to rewrite
+            hit.path = rel
+            if hit.graphql_document is not None:
+                hit.graphql_document.path = rel
             text = raw.decode(encoding="utf-8", errors="replace")
             return rel, hashlib.sha256(text.encode()).hexdigest(), hit, "", True
     text = raw.decode(encoding="utf-8", errors="replace")
@@ -482,6 +489,11 @@ def index_repo(
     _report(progress, "specs", 0, 1)
     with _timed(timings, "specs_s"):
         _add_specs(snap, root, repo_id, sm, files)
+        from axon.v1.graphql_schema import build_schemas
+        from axon.v1.js_apollo import apollo_inputs
+
+        servers, graphql_calls = apollo_inputs(repo_id, all_facts, owners)
+        graphql_providers = build_schemas(snap, repo_id, sm, all_facts, servers)
     _report(progress, "routes", 0, 1)
     with _timed(timings, "routes_s"):
         from axon.v1.java_constants import resolve_constants
@@ -522,18 +534,29 @@ def index_repo(
     with _timed(timings, "calls_s"):
         if previous is not None and dirty_paths is not None:
             for edge in previous.edges:
+                if edge.evidence.rule == IMPORT_CALL_RULE:
+                    continue  # relative module exports are resolved for every caller below
                 caller = previous.nodes.get(edge.from_id)
                 if edge.kind == EdgeKind.CALLS and caller and caller.file not in dirty_paths:
                     if edge.from_id in snap.nodes and edge.to_id in snap.nodes:
                         snap.add_edge(copy.deepcopy(edge))
         _add_calls(snap, repo_id, all_facts, owners, dirty_paths)
+        # Re-evaluate against the current exports even for a reused importer
+        # in a different service. Derived requests stay outside the facts cache.
+        resolve_module_calls(snap, repo_id, all_facts)
     _check_cancelled(cancelled)
     _report(progress, "clients", 0, 1)
     with _timed(timings, "clients_s"):
         _add_clients(snap, repo_id, sm)
     _report(progress, "link_http", 0, 1)
     with _timed(timings, "link_http_s"):
-        _link_http(snap, repo_id, sm, all_facts, sources)
+        graphql_links = None
+        if graphql_calls:
+            from axon.v1.graphql_calls import link_graphql_calls
+
+            graphql_links = GraphSnapshot()
+            link_graphql_calls(graphql_links, repo_id, sm, graphql_providers, graphql_calls)
+        _link_http(snap, repo_id, sm, all_facts, sources, graphql_links=graphql_links)
     _report(progress, "dedupe", 0, 1)
     with _timed(timings, "dedupe_s"):
         snap.dedupe_edges()
@@ -676,7 +699,8 @@ def _add_specs(
     spec_files: dict[str, str] = {}  # path -> service_id
     for svc in sm.services:
         for sp in svc.specs:
-            spec_files[sp] = svc.id
+            if Path(sp).suffix not in GRAPHQL_SUFFIXES:
+                spec_files[sp] = svc.id
     for rel in files:
         if _is_spec(rel) and rel not in spec_files:
             _, service_id = owner_of(sm, rel)
@@ -763,6 +787,8 @@ def _effective_routes(all_facts: list[FileFacts]) -> dict[str, list[RouteFact]]:
                 modules.setdefault(suffix, []).append(facts.path)
 
     def target(facts: FileFacts, ref: str, kind: str, symbol: str = "") -> tuple[str, str] | None:
+        if kind == "express":
+            return facts.path, symbol
         head, dot, tail = ref.partition(".")
         ref = facts.import_map.get(head, head) + (dot + tail if dot else "")
         if kind in ("fastapi", "drf"):
@@ -860,7 +886,7 @@ def _effective_routes(all_facts: list[FileFacts]) -> dict[str, list[RouteFact]]:
             child = target(facts, inc.module, inc.kind, inc.symbol)
             if child is None:
                 continue
-            parent = (facts.path, inc.router if inc.kind == "fastapi" else "")
+            parent = (facts.path, inc.router if inc.kind in {"fastapi", "express"} else "")
             mounts.setdefault(parent, []).append((child, inc.prefix))
             included.add(child)
     facts_by_path = {f.path: f for f in all_facts}
@@ -957,6 +983,8 @@ def _add_routes(
     # Spec endpoints an ANY-method (Django) route can attach to.
     spec_by_sig: dict[tuple[str, str], list[GraphNode]] = {}
     for ep in snap.by_kind(NodeKind.API_ENDPOINT):
+        if is_graphql(ep):
+            continue
         if ep.repo_id == repo_id and ep.props.get("source") in ("spec", "both"):
             path = ep.props.get("path", "")
             variants = {path}
@@ -1616,7 +1644,7 @@ class _CallResolver:
             p
             for module in modules
             for p in self.modules.get(module, [])
-            if self.owners.get(p) == owner
+            if self.owners.get(p) == owner and self.facts[p].language == "python"
         }
         if not modules:
             candidates = {
@@ -1832,6 +1860,8 @@ class _CallResolver:
         ranked: dict[int, list[str]] = {}
         blocked: list[str] = []
         for candidate in candidates:
+            if self.facts[candidate].language != self.facts[path].language:
+                continue
             kind, service = self.owners.get(candidate, ("unowned", ""))
             if kind in {"service", "client"} and owner[1] and service != owner[1]:
                 blocked.append(candidate)
@@ -1891,6 +1921,9 @@ class _CallResolver:
             return self.cache[key]
         if depth > 8 or path not in self.facts:
             return []
+        if self.facts[path].language in {"javascript", "typescript"}:
+            # JS lexical analysis emits the exact local symbol at extraction time.
+            return [(path, ref)] if (path, ref) in self.symbols else []
         self.cache[key] = []
         original = ref
         if "()." in ref:
@@ -2124,11 +2157,15 @@ def _link_http(
     sm: ServiceMap,
     all_facts: list[FileFacts],
     sources: dict[str, str] | None = None,
+    *,
+    graphql_links: GraphSnapshot | None = None,
 ) -> None:
     from axon.v1.endpoint_catalog import EndpointCatalog
     from axon.v1.repository_links import prepare_link_inputs, resolve_repo_links
 
-    inputs = prepare_link_inputs(snap, sm, all_facts, sources or {}, repo_id=repo_id)
+    inputs = prepare_link_inputs(
+        snap, sm, all_facts, sources or {}, repo_id=repo_id, graphql_links=graphql_links
+    )
     snap.link_inputs[repo_id] = inputs
     result = resolve_repo_links(snap, inputs, EndpointCatalog.from_snapshot(snap))
     snap.nodes.update(result.placeholders)

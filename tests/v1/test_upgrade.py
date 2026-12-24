@@ -55,7 +55,7 @@ def test_rollback_without_previous_generation_errors(monkeypatch):
         store.rollback_generation("r")
 
 
-def test_rollback_republishes_previous_source_with_fresh_generation(monkeypatch):
+def test_rollback_republishes_previous_source_with_fresh_generation(monkeypatch, tmp_path):
     from tests.v1.test_store import _FakeResult, _FakeSession
 
     class PubSession(_FakeSession):
@@ -78,7 +78,7 @@ def test_rollback_republishes_previous_source_with_fresh_generation(monkeypatch)
         node_rows=[{"labels": ["Repo"], "props": {"id": "repo::r", "repo_id": "r"}}]
     )
     monkeypatch.setattr(store, "_session", lambda: session)
-    monkeypatch.setenv("AXON_STATE_DIR", "/private/tmp/axon-upgrade-test-safety")
+    monkeypatch.setenv("AXON_STATE_DIR", str(tmp_path))
     rows = store.rollback_generation("r")
     assert len(rows) == 1 and rows[0]["repo_id"] == "r"
     assert rows[0]["prev_generation"] == "g2"
@@ -134,7 +134,7 @@ def test_publication_retains_previous_generation(monkeypatch):
     assert pub_calls
     row = pub_calls[0][1]["rows"][0]["markers"][0]
     assert row["prev_generation"] == "g1"
-    assert row["schema_version"] == 2
+    assert row["schema_version"] == snap.schema_version
     deletes = [(q, k) for q, k in session.calls if "WITH n LIMIT $batch DELETE n" in q]
     assert deletes
     assert any("p.prev_generation" in q for q, _ in deletes)

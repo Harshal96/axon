@@ -899,13 +899,14 @@ class Neo4jStore:
         never install them into the active graph or adopt foreign source rows.
         """
         from axon.v1.link_inputs import RepoLinkInputs
-        from axon.v1.repository_links import _legacy_pin
+        from axon.v1.repository_links import _retain_call
         from axon.v1.servicemap import ServiceMap
 
         inputs = RepoLinkInputs(
             repo_id,
             ServiceMap(repo=repo_id),
             source_generation=generation,
+            source_schema_version=1,
             origin="legacy",
             complete=False,
         )
@@ -922,7 +923,7 @@ class Neo4jStore:
                 edge = _decode_edge_record(
                     row["a"], row["b"], EdgeKind.CALLS_API, dict(row["props"])
                 )
-                inputs.pinned.append(_legacy_pin(edge, target))
+                _retain_call(inputs, edge, target)
         return inputs
 
     @staticmethod

@@ -19,6 +19,13 @@ def mask_source(text: str) -> str:
     return _LITERAL_RE.sub(lambda m: blank(m.group()), text)
 
 
+def mask_comments(text: str) -> str:
+    """Blank comments while preserving quoted strings and source offsets."""
+    return _LITERAL_RE.sub(
+        lambda m: blank(m.group()) if m.group().startswith("/") else m.group(), text
+    )
+
+
 def delimiter_pairs(masked: str, opening: str, closing: str) -> dict[int, int]:
     stack: list[int] = []
     pairs: dict[int, int] = {}

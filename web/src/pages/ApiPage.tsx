@@ -6,7 +6,7 @@ import { ArrowRight, ArrowUpRight, Bot, Wrench } from "lucide-react";
 import {
   Card, EgoGraph, EmptyState, MethodChip, Page, PageHeader, Section, Stat,
 } from "@components";
-import { nodeLabel } from "@base/catalog";
+import { apiOperation, apiQuestionRef, nodeLabel } from "@base/catalog";
 import { definitionUrl } from "@base/functions";
 import { functionRoute } from "@base/routing";
 import { evidenceLabel } from "@base/utils";
@@ -15,6 +15,7 @@ import * as api from "@client";
 
 function FixApiPanel({ detail, onDone }: { detail: ApiDetail; onDone: () => void }) {
   const ep = detail.endpoint;
+  const http = ep.props.protocol !== "graphql";
   const [handler, setHandler] = useState("");
   const [prompt, setPrompt] = useState("");
   const [toRepo, setToRepo] = useState("");
@@ -59,7 +60,7 @@ function FixApiPanel({ detail, onDone }: { detail: ApiDetail; onDone: () => void
       if (job.status === "done") {
         const changed = (job.result as { changed?: boolean } | null)?.changed;
         setMsg(changed === false
-          ? "Re-check finished: no graph change for this API. The code may hit a parser blind spot — add a correction below."
+          ? "Re-check finished with no graph changes for this API."
           : "Re-check finished: graph updated for this API.");
         onDone();
         return;
@@ -83,11 +84,11 @@ function FixApiPanel({ detail, onDone }: { detail: ApiDetail; onDone: () => void
     <Card className="attn">
       <div className="stack">
         <p className="muted t-sm">
-          Re-check fresh-parses only this API&apos;s handler files. A correction is written to
-          axon.yaml as a manual handler/call/suppress entry, so it survives a full re-index.
-          {detail.correction_llm_configured
+          Re-check parses the source files associated with this API again.
+          {http && " Corrections are written to axon.yaml."}
+          {http && (detail.correction_llm_configured
             ? " A prompt can draft a correction for review; it is never applied directly."
-            : " Prompt drafting is off (no LLM configured on the server); structured fields need no model."}
+            : " Prompt drafting is off (no LLM configured on the server); structured fields need no model.")}
         </p>
         <div className="row">
           <button className="btn primary" disabled={busy}
@@ -99,6 +100,7 @@ function FixApiPanel({ detail, onDone }: { detail: ApiDetail; onDone: () => void
             Re-check this API
           </button>
         </div>
+        {http && <>
         <label className="lab" htmlFor="fix-handler">Correct handler (qualified symbol)</label>
         <input id="fix-handler" className="field" placeholder="module.Class.method"
           value={handler} onChange={(e) => setHandler(e.target.value)} />
@@ -178,6 +180,7 @@ function FixApiPanel({ detail, onDone }: { detail: ApiDetail; onDone: () => void
               Predicted effects: {preview.effects.map((e) => String(e.kind)).join(", ")} (MANUAL confidence, applied on re-check).</p>}
           </div>
         )}
+        </>}
         {msg && <p className="f-hint" role="status">{msg}</p>}
       </div>
     </Card>
@@ -246,7 +249,8 @@ export function ApiPage({ repo, id, refresh, openApi, go }: {
   const ep = detail.endpoint;
   if (repo && ep.repo_id !== repo) return <Page><EmptyState
     title="API not found in this repository" text="Check the repository and API in the link." /></Page>;
-  const askQ = `Who calls ${JSON.stringify(ep.id)}?`;
+  const graphql = ep.props.protocol === "graphql";
+  const askQ = `Who calls ${apiQuestionRef(ep)}?`;
   const handler = detail.handler;
   const handlerCount = detail.handlers?.length ?? 0;
   const definition = handler && definitionUrl(detail.handler_source_path, handler.file, handler.line_start);
@@ -258,7 +262,7 @@ export function ApiPage({ repo, id, refresh, openApi, go }: {
         title={<span className="mono" style={{ fontSize: "var(--fs-lg)" }}>
           {nodeLabel(ep)}</span>}
         meta={<>
-          <MethodChip method={ep.props.method ?? ""} />
+          <MethodChip method={apiOperation(ep)} />
           {ep.props.deprecated === "true"
             && <span className="chip tone-off">deprecated in spec</span>}
           {detail.deprecatable
@@ -272,26 +276,35 @@ export function ApiPage({ repo, id, refresh, openApi, go }: {
             <Bot size={14} aria-hidden /> Ask about this API</button>
           <button className="btn" aria-expanded={showFix}
             onClick={() => setShowFix((v) => !v)}>
-            <Wrench size={14} aria-hidden /> Fix this API</button>
+            <Wrench size={14} aria-hidden /> {graphql ? "Re-check API" : "Fix this API"}</button>
         </>} />
       <div className="page-pad stack" style={{ gap: 4 }}>
         <div className="stats-grid">
           <Card><Stat label="Service" value={ep.service_id} sub={ep.repo_id} /></Card>
-          <Card><Stat label="Handler"
-            value={<span className="mono t-sm">{handler ? nodeLabel(handler)
-              : handlerCount > 1 ? `${handlerCount} handlers` : "—"}</span>}
+          <Card><Stat label={graphql ? "Resolver" : "Handler"}
+            value={graphql && handler
+              ? <button className="btn mono t-sm" onClick={() => go(functionRoute(handler))}>{nodeLabel(handler)}</button>
+              : <span className="mono t-sm">{handler ? nodeLabel(handler)
+                : handlerCount > 1 ? `${handlerCount} handlers` : "—"}</span>}
             sub={implicit ? `implicit ${implicit.implicit_action} from ${implicit.inherited_from}`
               : handler?.file ? `${handler.file}:${handler.line_start}`
-              : handlerCount > 1 ? "See request flow" : "No handler in code"} />
+              : handlerCount > 1 ? "See request flow"
+              : graphql ? "No indexed resolver" : "No handler in code"} />
             {definition && <a className="btn sm" href={definition}>Open definition</a>}</Card>
           <Card><Stat label="In-graph callers" value={detail.callers.length}
             sub="symbols calling this API" /></Card>
           <Card><Stat label="Outbound APIs" value={detail.outbound.length}
             sub="reached from handler code" /></Card>
         </div>
+        {graphql && (
+          <Section title="Schema declaration" sub={ep.file ? `${ep.file}:${ep.line_start}` : undefined}>
+            <Card><code>{ep.props.signature || ep.props.coordinate}</code></Card>
+          </Section>
+        )}
         {showFix && (
-          <Section title="Fix this API" sub="re-check or correct just this endpoint">
-            <FixApiPanel detail={detail} onDone={retry} />
+          <Section title={graphql ? "Re-check API" : "Fix this API"}
+            sub={graphql ? undefined : "re-check or correct just this endpoint"}>
+            <FixApiPanel key={ep.id} detail={detail} onDone={retry} />
           </Section>
         )}
         <Section title="Request flow" sub="callers → this API → handler code → calls">

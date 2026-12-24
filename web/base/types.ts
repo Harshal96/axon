@@ -16,6 +16,7 @@ export interface GNode {
   line_end: number;
   props: Record<string, string>;
   api_count?: number;
+  resolver?: string;
 }
 
 export interface GEdge {
@@ -56,6 +57,8 @@ export interface ApiDetail {
   outbound_sites?: CallSite[];
   callers: GNode[];
   caller_sites?: CallSite[];
+  caller_edges?: GEdge[];
+  schema_edges?: GEdge[];
   deprecatable: boolean;
   correction_llm_configured?: boolean;
 }

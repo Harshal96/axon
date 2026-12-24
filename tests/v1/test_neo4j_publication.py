@@ -8,10 +8,12 @@ from __future__ import annotations
 
 import os
 import uuid
+from pathlib import Path
 
 import pytest
 
 from axon.v1.graph import GraphSnapshot
+from axon.v1.graph_delta import edge_key
 from axon.v1.models import GraphEdge, GraphNode, NodeKind
 from axon.v1.store import Neo4jStore
 
@@ -21,7 +23,7 @@ pytestmark = pytest.mark.skipif(
 
 
 @pytest.fixture
-def database_store(monkeypatch):
+def database_store(monkeypatch, tmp_path):
     from neo4j import GraphDatabase
 
     driver = GraphDatabase.driver(
@@ -33,7 +35,7 @@ def database_store(monkeypatch):
     store = Neo4jStore()
     monkeypatch.setattr(store, "_session", driver.session)
     monkeypatch.setattr("axon.v1.store.NEO4J_BATCH_SIZE", 2)
-    monkeypatch.setenv("AXON_STATE_DIR", "/private/tmp/axon-multirepo-safety")
+    monkeypatch.setenv("AXON_STATE_DIR", str(tmp_path))
     with driver.session() as session:
         assert session.run("MATCH (n) RETURN count(n) AS count").single()["count"] == 0
     store.ensure_schema()
@@ -102,3 +104,36 @@ def test_bounded_publication_delta_and_interrupted_staging(database_store, monke
     assert sorted(row["name"] for row in rows) == sorted(
         n.name for n in changed.nodes.values() if n.kind == NodeKind.SYMBOL
     )
+
+
+def test_mixed_protocol_schema_upgrade_and_rollback(database_store, monkeypatch):
+    store, repo, driver = database_store
+    fixture = Path(__file__).parents[1] / "fixtures/compat/snapshot-v2.json"
+    mixed = GraphSnapshot.model_validate_json(fixture.read_text().replace("fixture-monorepo", repo))
+    http = next(n for n in mixed.nodes.values() if n.props.get("method") == "POST")
+    marker = GraphNode(id=f"repo::{repo}", kind=NodeKind.REPO, repo_id=repo)
+    legacy = GraphSnapshot(schema_version=1, nodes={marker.id: marker, http.id: http})
+    store.save(legacy)
+    # Even a small replacement must retain the previous schema for source rollback.
+    monkeypatch.setattr("axon.v1.store.NEO4J_BATCH_SIZE", 5000)
+    reader = Neo4jStore()
+    monkeypatch.setattr(reader, "_session", driver.session)
+    reader.save(mixed)
+
+    def read_active(expected):
+        fresh = Neo4jStore()
+        monkeypatch.setattr(fresh, "_session", driver.session)
+        publication = next(p for p in fresh.stored_publications() if p["repo_id"] == repo)
+        assert publication["schema_version"] == expected.schema_version
+        snap = fresh.load()
+        repo_nodes = {key: node for key, node in snap.nodes.items() if node.repo_id == repo}
+        assert repo_nodes == expected.nodes
+        assert sorted(edge_key(e) for e in snap.edges if e.from_id in repo_nodes) == sorted(
+            edge_key(e) for e in expected.edges
+        )
+
+    read_active(mixed)
+    reader.rollback_generation(repo)
+    read_active(legacy)
+    reader.rollback_generation(repo)
+    read_active(mixed)

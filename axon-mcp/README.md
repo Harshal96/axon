@@ -19,6 +19,11 @@ graph schema version it does not support; upgrade the older side in that case.
 | `axon_client_show` | Inspect a client using its full qualified node ID when ambiguous |
 | `axon_refs` | Read graph references for one repository entity |
 
+For a GraphQL field, search its coordinate (for example `Query.order`).
+Pass the returned endpoint ID to `axon_api_graph`, or call `axon_api_explain`
+with `{"repo":"shop","service":"orders","api":"Query.order"}`.
+`axon_ask` also accepts coordinates, as in “Who calls Query.order in orders?”.
+
 ## Run
 
 From the repository root:

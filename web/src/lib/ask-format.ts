@@ -14,6 +14,9 @@ export function citationParts(citation: Citation): { method: string; path: strin
   const repo = citation.repo_id || (['endpoint', 'service', 'symbol'].includes(parts[0]) ? parts[1] : '') || '';
   const service = citation.service_id || (['endpoint', 'service'].includes(parts[0]) ? parts[2] : '') || '';
   if (parts[0] === 'endpoint') {
+    if (parts[3] === 'graphql') {
+      return { method: 'GraphQL', path: parts[5] || citation.label, service, repo };
+    }
     const operation = parts.slice(3).join('::');
     const colon = operation.indexOf(':');
     return { method: operation.slice(0, colon), path: operation.slice(colon + 1), service, repo };

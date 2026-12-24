@@ -9,7 +9,7 @@ from urllib.parse import urlsplit
 
 from axon.v1.facts import normalize_path, path_signature, route_specificity
 from axon.v1.graph import GraphSnapshot
-from axon.v1.models import GraphNode, NodeKind
+from axon.v1.models import GraphNode, NodeKind, is_graphql
 
 
 def _operation_base(name: str) -> str:
@@ -253,7 +253,8 @@ class EndpointCatalog:
             for key, node in snapshot.nodes.items()
             if node.kind == NodeKind.API_ENDPOINT
         }
-        self._endpoints = tuple(n for n in self._nodes.values() if n.kind == NodeKind.API_ENDPOINT)
+        # GraphQL coordinates are available by exact ID but cannot match HTTP calls.
+        self._endpoints = tuple(n for n in self._nodes.values() if not is_graphql(n))
         self.scopes = frozenset((n.repo_id, n.service_id) for n in self._endpoints)
         self._matchers: dict[frozenset[ServiceRef], _EndpointMatcher] = {}
         self._bases: list[tuple[LiteralHttpUrl, ServiceRef]] = []

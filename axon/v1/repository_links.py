@@ -16,6 +16,7 @@ from axon.v1.linker import (
     client_target_scopes,
     declared_base_prefixes,
     declared_operation_clients,
+    dynamic_method,
     operation_candidates,
     owned_path_candidates,
     reconcile_path_fallbacks,
@@ -52,6 +53,7 @@ def prepare_link_inputs(
     manual_sources: dict[str, str],
     *,
     repo_id: str | None = None,
+    graphql_links: GraphSnapshot | None = None,
 ) -> RepoLinkInputs:
     """Detach parser facts before any catalog-dependent filtering or binding."""
     repos = {node.repo_id for node in repo_snapshot.nodes.values() if node.kind == NodeKind.REPO}
@@ -66,6 +68,9 @@ def prepare_link_inputs(
         source_commit=repo_snapshot.commit,
         manual_sources=dict(manual_sources),
     )
+    if graphql_links is not None:
+        for edge in graphql_links.edges:
+            _retain_call(inputs, edge, graphql_links.nodes.get(edge.to_id))
     for facts in resolved_files:
         kind, owner = owner_of(service_map, facts.path)
         if kind == "client":
@@ -217,13 +222,16 @@ def resolve_repo_links(
             if base_ref:
                 template = fact.url.split("?")[0].split("#")[0]
             dynamic = bool(fact.url) and path != "/" and route_specificity(path)[0] == 0
+            unknown_method = dynamic_method(fact)
+            absolute_axios = fact.via == "axios" and bool(base_ref) and not fact.url.startswith("{")
             candidates = (
                 []
-                if dynamic
+                if dynamic or unknown_method or absolute_axios
                 else index.by_method_path(fact.method or "ANY", path, scopes=index.scopes)
             )
             if (
                 not dynamic
+                and not unknown_method
                 and not candidates
                 and base_ref.startswith(("env:", "setting:", "attr:"))
                 and sm.index.path_suffix_fallback
@@ -232,7 +240,10 @@ def resolve_repo_links(
             path_ambiguous = len({(h.repo_id, h.service_id) for h in candidates}) > 1
             operations = (
                 index.by_operation(fact.call_name, scopes=index.scopes)
-                if fact.call_name and not path_ambiguous
+                if fact.call_name
+                and not path_ambiguous
+                and fact.via != "axios"
+                and not unknown_method
                 else []
             )
             operation_ambiguous = len(operations) > 1
@@ -240,7 +251,10 @@ def resolve_repo_links(
             clients = declared_operation_clients(fact, sm, from_service)
             prefixes = declared_base_prefixes(fact, index, sm, repo_id, from_service)
             scopes = client_target_scopes(clients, repo_id) if clients else frozenset(prefixes)
-            if clients:
+            if unknown_method:
+                candidates = []
+                operations = []
+            elif clients:
                 if fact.via == "generated-source" and fact.url:
                     prefixes = {scope: prefixes.get(scope, {"/"}) for scope in scopes}
                     candidates = [ep for ep, _ in owned_path_candidates(fact, index, prefixes)]
@@ -251,6 +265,8 @@ def resolve_repo_links(
             elif prefixes:
                 candidates = [ep for ep, _ in owned_path_candidates(fact, index, prefixes)]
                 operations = []
+            if absolute_axios and not unknown_method:
+                candidate_ids = sorted({h.id for h in candidates})
             scope_ambiguous = len(scopes) > 1 or len(clients) > 1
             if clients or prefixes:
                 path_ambiguous = len(candidates) > 1
@@ -294,6 +310,8 @@ def resolve_repo_links(
                         line=fact.line,
                         rule="unresolved:dynamic-path"
                         if dynamic
+                        else "unresolved:dynamic-method"
+                        if unknown_method
                         else "unresolved:path-ambiguous"
                         if path_ambiguous or scope_ambiguous
                         else f"client:{fact.client_id}(dedupe-suffix)"
@@ -408,7 +426,11 @@ def resolve_repo_links(
     snap.dedupe_edges()
     edges = [edge for edge in snap.edges if edge.kind == EdgeKind.CALLS_API]
     for edge in edges:
-        edge.props.setdefault("owner_file", edge.evidence.file or snap.nodes[edge.from_id].file)
+        if edge.evidence.rule.startswith("unresolved:graphql-"):
+            snap.diagnostics.append(_graphql_diagnostic(edge))
+        # Keep imported GraphQL evidence verbatim on legacy source rollback.
+        if inputs.origin == "prepared" or edge.props.get("protocol") != "graphql":
+            edge.props.setdefault("owner_file", edge.evidence.file or snap.nodes[edge.from_id].file)
     # Derive unresolved output from surviving edges, after consensus/suppression.
     snap.unresolved = unresolved_messages(snap, edges)
     # A temporary reporting view contains targets, never the caller's structure.
@@ -425,6 +447,11 @@ def resolve_repo_links(
     )
 
 
+def _graphql_diagnostic(edge: GraphEdge) -> str:
+    source = edge.evidence
+    return f"{source.file}:{source.line}:{edge.props['column']}: {source.rule}: {source.detail}"
+
+
 def unresolved_messages(snap: GraphSnapshot, edges: list[GraphEdge]) -> list[str]:
     messages = []
     for edge in edges:
@@ -433,6 +460,9 @@ def unresolved_messages(snap: GraphSnapshot, edges: list[GraphEdge]) -> list[str
             continue
         entry_id = edge.props.get("entry_id", "")
         expected = node.props.get("target_endpoint", "")
+        if edge.evidence.rule.startswith("unresolved:graphql-"):
+            messages.append(f"unresolved outbound call {_graphql_diagnostic(edge)}")
+            continue
         if expected and entry_id:
             message = (
                 f"manual link target not indexed yet: {expected} "
@@ -462,11 +492,12 @@ def _replay_pinned(snap: GraphSnapshot, inputs: RepoLinkInputs, catalog: Endpoin
             f"{inputs.repo_id}: link-inputs-missing: legacy caller inputs incomplete; "
             "re-index repository"
         )
-    for pin in inputs.pinned:
+    for pin in (*inputs.pinned, *inputs.graphql_calls):
         if pin.edge.from_id not in snap.nodes:
             continue
         edge = pin.edge.model_copy(deep=True)
-        edge.props["relink_status"] = "pinned-legacy"
+        if edge.props.get("protocol") != "graphql":
+            edge.props["relink_status"] = "pinned-legacy"
         edge.to_id = pin.expected_target_id
         if (
             edge.to_id not in snap.nodes
@@ -495,17 +526,22 @@ def _replay_pinned(snap: GraphSnapshot, inputs: RepoLinkInputs, catalog: Endpoin
         snap.add_edge(edge)
 
 
-def _legacy_pin(edge: GraphEdge, target: GraphNode | None) -> PinnedCallInput:
-    """Detach exact target metadata without installing historical graph nodes."""
-    return PinnedCallInput(
-        edge.model_copy(deep=True),
-        edge.to_id,
-        target.name if target else "",
-        target.repo_id if target else "",
-        target.service_id if target else "",
-        target.props.get("method", "") if target else "",
-        target.props.get("path", "") if target else "",
-        target.model_copy(deep=True) if target and target.kind == NodeKind.EXTERNAL_API else None,
+def _retain_call(inputs: RepoLinkInputs, edge: GraphEdge, target: GraphNode | None) -> None:
+    """Keep source-local GraphQL sites and historical pins out of HTTP matching."""
+    calls = inputs.graphql_calls if edge.props.get("protocol") == "graphql" else inputs.pinned
+    calls.append(
+        PinnedCallInput(
+            edge.model_copy(deep=True),
+            edge.to_id,
+            target.name if target else "",
+            target.repo_id if target else "",
+            target.service_id if target else "",
+            target.props.get("method", "") if target else "",
+            target.props.get("path", "") if target else "",
+            target.model_copy(deep=True)
+            if target and target.kind == NodeKind.EXTERNAL_API
+            else None,
+        )
     )
 
 
@@ -516,13 +552,14 @@ def _legacy_inputs(snapshot: GraphSnapshot, repo: str) -> RepoLinkInputs:
         origin="legacy",
         complete=False,
         structural_diagnostics=snapshot.source_diagnostics(repo),
+        source_schema_version=snapshot.schema_version,
     )
     for edge in snapshot.edges:
         caller = snapshot.nodes.get(edge.from_id)
         if edge.kind != EdgeKind.CALLS_API or caller is None or caller.repo_id != repo:
             continue
         target = snapshot.nodes.get(edge.to_id)
-        inputs.pinned.append(_legacy_pin(edge, target))
+        _retain_call(inputs, edge, target)
     return inputs
 
 

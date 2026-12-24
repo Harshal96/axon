@@ -16,7 +16,7 @@ from typing import TYPE_CHECKING, Any
 from axon.v1.graph import GraphSnapshot
 from axon.v1.link_inputs import PublicationStats, RepoLinkReport
 from axon.v1.link_publication import encode_link_inputs, encode_link_reports
-from axon.v1.models import GRAPH_SCHEMA_VERSION, EdgeKind, NodeKind
+from axon.v1.models import GRAPH_SCHEMA_VERSION, EdgeKind, NodeKind, check_graph_schema
 from axon.v1.repository_links import _legacy_inputs
 
 if TYPE_CHECKING:
@@ -43,7 +43,10 @@ def persist_candidate(
             )
     stats = PublicationStats(
         replayed_repositories=len(candidate.link_inputs),
-        replayed_sites=sum(len(i.prepared) + len(i.pinned) for i in candidate.link_inputs.values()),
+        replayed_sites=sum(
+            len(i.prepared) + len(i.pinned) + len(i.graphql_calls)
+            for i in candidate.link_inputs.values()
+        ),
         reconcile_s=reconcile_s,
     )
     pubs = {str(p["repo_id"]): p for p in store.stored_publications()}
@@ -166,7 +169,13 @@ def persist_candidate(
                 "input_generation": input_generation or None,
                 "prev_generation": previous_generation,
                 "prev_input_generation": previous_input,
-                "schema_version": GRAPH_SCHEMA_VERSION,
+                # Global link metadata uses today's format. The source version
+                # follows its retained input pair across a rollback.
+                "schema_version": check_graph_schema(
+                    candidate.link_inputs[repo].source_schema_version, f"source for {repo}"
+                )
+                if repo in new_repos
+                else GRAPH_SCHEMA_VERSION,
                 "deleted": repo not in new_repos,
             }
         )

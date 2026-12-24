@@ -34,6 +34,7 @@ class GraphDelta:
     changed_link_input_repos: set[str] | None = None
     link_reports: dict[str, RepoLinkReport] | None = None
     publication_id: str | None = None
+    schema_version: int | None = None
 
     def apply(self, base: GraphSnapshot) -> GraphSnapshot:
         nodes = {k: v for k, v in base.nodes.items() if k not in self.remove_node_ids}
@@ -47,7 +48,9 @@ class GraphDelta:
         ]
         edges.extend(self.add_edges)
         return GraphSnapshot(
-            schema_version=base.schema_version,
+            schema_version=base.schema_version
+            if self.schema_version is None
+            else self.schema_version,
             nodes=nodes,
             edges=edges,
             unresolved=list(base.unresolved if self.unresolved is None else self.unresolved),
@@ -89,6 +92,7 @@ class GraphDelta:
             },
             link_reports=target.link_reports,
             publication_id=target.publication_id,
+            schema_version=target.schema_version,
         )
 
 
@@ -150,6 +154,7 @@ def replace_repositories(
         e for e in base.edges if e.from_id not in drop and e.from_id in nodes and e.to_id in nodes
     ]
     edges.extend(e for e in incoming.edges if e.from_id in nodes and e.to_id in nodes)
+    retained_repos = any(n.repo_id and n.repo_id not in repos for n in base.nodes.values())
     result = GraphDelta(
         upsert_nodes=incoming.nodes,
         remove_node_ids=drop,
@@ -167,6 +172,11 @@ def replace_repositories(
             **{k: v for k, v in incoming.link_reports.items() if k in repos},
         },
         publication_id=incoming.publication_id or base.publication_id,
+        schema_version=(
+            max(base.schema_version, incoming.schema_version)
+            if retained_repos
+            else incoming.schema_version
+        ),
     ).apply(base)
 
     referenced = {endpoint for e in result.edges for endpoint in (e.from_id, e.to_id)}

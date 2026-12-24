@@ -23,7 +23,7 @@ from axon.v1.ask_entities import (
 )
 from axon.v1.graph import GraphSnapshot
 from axon.v1.llm import LlmClient, validate_readonly_cypher
-from axon.v1.models import EdgeKind, GraphEdge, GraphNode, NodeKind
+from axon.v1.models import EdgeKind, GraphEdge, GraphNode, NodeKind, endpoint_label
 from axon.v1.store import public_query_error
 
 
@@ -62,7 +62,7 @@ class AskResponse(BaseModel):
 def _cite(node: GraphNode) -> Citation:
     return Citation(
         node_id=node.id,
-        label=_label(node),
+        label=endpoint_label(node) if node.kind == NodeKind.API_ENDPOINT else _label(node),
         file=node.file,
         line=node.line_start,
         repo_id=node.repo_id,
@@ -72,10 +72,7 @@ def _cite(node: GraphNode) -> Citation:
 
 def _label(node: GraphNode) -> str:
     if node.kind == NodeKind.API_ENDPOINT:
-        return (
-            f"{node.props.get('method', '')} {node.props.get('path', '')} "
-            f"({node.repo_id}::{node.service_id})"
-        )
+        return f"{endpoint_label(node)} ({node.repo_id}::{node.service_id})"
     if node.kind == NodeKind.SERVICE:
         return f"{node.repo_id}::{node.service_id}"
     return node.props.get("qualified") or node.name or node.id
@@ -507,7 +504,8 @@ def _service_answer(
             }
             summary += f" Standalone callers are indexed in {', '.join(sorted(owners))}."
     lines = [
-        f"{r.source.label} → {r.target.label if r.target else ''}"
+        f"{_label(snap.nodes[r.source.node_id])} → "
+        f"{_label(snap.nodes[r.target.node_id]) if r.target else ''}"
         + (f" ({r.via.file}:{r.via.line}; {r.rule})" if r.via else "")
         for r in rows
     ]
@@ -548,8 +546,10 @@ def ask_deterministic(
         if response is None and (entities.records or entities.explicit):
             candidates = sorted({_label(n) for n in snap.by_kind(NodeKind.SERVICE)})
             response = AskResponse(
-                answer="Unknown from the graph. Please specify an API path, code symbol, "
-                "or source and target service. Did you mean: " + ", ".join(candidates[:20]) + "?",
+                answer="Unknown from the graph. Please specify an API path, GraphQL coordinate, "
+                "code symbol, or source and target service. Did you mean: "
+                + ", ".join(candidates[:20])
+                + "?",
                 intent="unknown",
                 grounded=False,
             )
@@ -630,7 +630,7 @@ def _schema_card(snap: GraphSnapshot) -> str:
         lines.append(f"  {kind} x{kind_counts[kind]}" + (f" props: {props}" if props else ""))
     for triple in sorted(triples):
         lines.append(f"  {triple} x{triples[triple]}")
-    lines.append("Return node ids (AS id) or endpoint method/path where possible.")
+    lines.append("Return node ids (AS id), HTTP method/path, or GraphQL coordinate where possible.")
     return "\n".join(lines)
 
 

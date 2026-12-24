@@ -9,10 +9,9 @@ from __future__ import annotations
 
 import json
 import re
-from typing import cast
 
 from axon.v1.facts import CallFact, FileFacts, HttpFact, RouteFact, SymFact, join_paths
-from axon.v1.source_ranges import delimiter_pairs, mask_source, split_expression
+from axon.v1.source_ranges import delimiter_pairs, mask_comments, mask_source, split_expression
 
 _FUNC_RE = re.compile(r"^func\s+(?:\(\s*\w+\s+\*?(\w+)\s*\)\s*)?(\w+)\s*\(", re.MULTILINE)
 _HANDLE_RE = re.compile(r"\b(?:http\.)?Handle(?:Func)?\s*\(\s*\"([^\"]*)\"\s*,\s*([\w.]+)")
@@ -21,10 +20,11 @@ _ROUTER_RE = re.compile(
     r"\s*\(\s*\"([^\"]*)\"\s*,\s*([\w.]+)?"
 )
 _CALL_RE = re.compile(r"(?:(\w+(?:\.\w+)*)\.)?(\w+)\s*\(")
-_HTTP_OUT_RE = re.compile(r"\bhttp\.(Get|Post|Head|NewRequest(?:WithContext)?)\s*\(")
-_HTTP_METHODS = "Get|Head|Post|Put|Patch|Delete|Options|Trace|Connect"
-_HTTP_METHOD_CONST = re.compile(rf"http\.Method({_HTTP_METHODS})")
-_IMPORT_RE = re.compile(r'"([\w./-]+)"')
+_HTTP_OUT_RE = re.compile(r"(?<![\w.])(\w+)\.(Get|Post|Head|NewRequest(?:WithContext)?)\s*\(")
+_METHOD_CONSTANT_RE = re.compile(
+    r"(\w+)\.Method(Get|Head|Post|Put|Patch|Delete|Connect|Options|Trace)"
+)
+_IMPORT_SPEC_RE = re.compile(r'(?:(\w+|\.)\s+)?["`]([^"`\n]+)["`]')
 _METHOD_PREFIX_RE = re.compile(r"^(GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)\s+(.*)$")
 
 
@@ -32,23 +32,25 @@ def _line_of(text: str, pos: int) -> int:
     return text.count("\n", 0, pos) + 1
 
 
-def _string_literal(expression: str) -> str | None:
-    if re.fullmatch(r"`[^`]*`", expression):
-        return expression[1:-1].replace("\r", "")
-    if re.fullmatch(r'"(?:\\.|[^"\\])*"', expression):
+def _string_literal(expr: str) -> str | None:
+    if re.fullmatch(r"`[^`]*`", expr):
+        return expr[1:-1].replace("\r", "")
+    if re.fullmatch(r'"(?:\\.|[^"\\\n])*"', expr):
         try:
-            return cast(str, json.loads(expression))
+            value: str = json.loads(expr)
+            return value
         except ValueError:
-            return None
+            # Go-specific escapes that JSON cannot decode stay unknown.
+            pass
     return None
 
 
-def _http_method(expression: str) -> str:
-    value = _string_literal(expression)
-    if value is not None:
-        return value.upper() or "GET"  # NewRequest defaults to GET for an empty method.
-    constant = _HTTP_METHOD_CONST.fullmatch(expression)
-    return constant[1].upper() if constant else "UNKNOWN"
+def _request_method(expr: str, package: str) -> str:
+    method = _string_literal(expr)
+    if method is not None:
+        return method.upper() or "GET"
+    const = _METHOD_CONSTANT_RE.fullmatch(expr)
+    return const.group(2).upper() if const and const.group(1) == package else ""
 
 
 def _http_url(expression: str) -> str:
@@ -76,11 +78,25 @@ def _http_url(expression: str) -> str:
 
 def parse_go(path: str, text: str) -> FileFacts:
     facts = FileFacts(path=path, language="go")
-    facts.imports = _IMPORT_RE.findall(text)
-
     masked = mask_source(text)
+    code = mask_comments(text)
     braces = delimiter_pairs(masked, "{", "}")
     parens = delimiter_pairs(masked, "(", ")")
+    http_packages: set[str] = set()
+    for declaration in re.finditer(r"\bimport\b", masked):
+        start = declaration.end()
+        while start < len(code) and code[start].isspace():
+            start += 1
+        if start in parens:
+            specs = _IMPORT_SPEC_RE.finditer(code, start + 1, parens[start])
+        else:
+            spec = _IMPORT_SPEC_RE.match(code, start)
+            specs = iter([spec] if spec else [])
+        for spec in specs:
+            alias, package_path = spec.groups()
+            facts.imports.append(package_path)
+            if package_path == "net/http":
+                http_packages.add(alias or "http")
     funcs: list[tuple[int, int, str]] = []
     declarations: list[tuple[int, int]] = []
     for m in _FUNC_RE.finditer(masked):
@@ -164,29 +180,31 @@ def parse_go(path: str, text: str) -> FileFacts:
             facts.calls.append(CallFact(caller, called, _line_of(text, m.start())))
 
     for m in _HTTP_OUT_RE.finditer(masked):
-        close = parens.get(m.end() - 1)
-        if close is None:
+        package, name = m.groups()
+        if package not in http_packages:
             continue
-        arguments = split_expression(text[m.end() : close], ",")
-        call = m[1]
-        method_arg = 1 if call == "NewRequestWithContext" else 0
-        if call.startswith("NewRequest"):
-            if len(arguments) <= method_arg + 1:
+        closing = parens.get(m.end() - 1)
+        if closing is None:
+            continue
+        args = split_expression(code[m.end() : closing], ",")
+        method = name.upper()
+        url_arg = 0
+        if name.startswith("NewRequest"):
+            url_arg = 2 if name == "NewRequestWithContext" else 1
+            if len(args) <= url_arg:
                 continue
-            url = _http_url(arguments[method_arg + 1])
-            method = _http_method(arguments[method_arg])
-        else:
-            method = call.upper()
-            url = _http_url(arguments[0])
-        caller = enclosing(m.start())
+            method = _request_method(args[url_arg - 1], package)
+        if not args[url_arg]:
+            continue
+        url = _http_url(args[url_arg])
         facts.http_calls.append(
             HttpFact(
-                caller,
+                enclosing(m.start()),
                 _line_of(text, m.start()),
                 method,
-                url,
+                url or "/{dynamic}",
                 "net-http",
-                f"http.{call}",
+                f"{package}.{name}",
                 detail="" if url else "HTTP URL expression could not be resolved",
             )
         )

@@ -40,15 +40,25 @@
     {
       "language": "typescript",
       "framework": "http-client"
-    }
-  ],
-  "known_gaps": [
+    },
+    {
+      "language": "javascript",
+      "framework": "express"
+    },
     {
       "language": "typescript",
-      "framework": "express",
-      "reason": "The TypeScript HTTP client extractor does not infer Express routes or anonymous handlers."
+      "framework": "express"
+    },
+    {
+      "language": "graphql",
+      "framework": "sdl"
+    },
+    {
+      "language": "typescript",
+      "framework": "apollo"
     }
   ],
+  "known_gaps": [],
   "resolution_cases": [
     "python-swagger-ctor-injection",
     "python-swagger-dict-kwargs",

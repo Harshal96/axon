@@ -10,7 +10,7 @@ from axon.v1.graph import GraphSnapshot
 from axon.v1.models import GraphEdge, GraphNode, NodeKind
 from axon.v1.servicemap import load_service_map
 
-SELECTOR_KEYS = {"repo", "service", "method", "path", "url"}
+SELECTOR_KEYS = {"repo", "service", "method", "path", "url", "protocol", "coordinate"}
 
 
 def validate_golden(snap: GraphSnapshot, root: Path) -> None:
@@ -56,7 +56,7 @@ def _target_matches(
     selector = dict(target)
     # Ownership selectors are local unless repository scope is explicit. A
     # URL-only expectation stays external; placeholders cannot prove an API.
-    if any(key in selector for key in ("repo", "service", "path")):
+    if any(key in selector for key in ("repo", "service", "path", "coordinate")):
         selector.setdefault("repo", caller_repo)
         return node.kind == NodeKind.API_ENDPOINT and _matches(node, selector)
     if "url" in selector:
@@ -78,8 +78,13 @@ def verify_golden(snap: GraphSnapshot, root: Path, path: Path) -> dict[str, Any]
     for case in data["cases"]:
         selector = case["api"]
         _validate_selector(selector)
-        if not {"service", "method", "path"} <= selector.keys():
-            raise ValueError("golden API requires service, method and path")
+        required = (
+            {"service", "coordinate"}
+            if selector.get("protocol") == "graphql"
+            else {"service", "method", "path"}
+        )
+        if not required <= selector.keys():
+            raise ValueError(f"golden API requires {', '.join(sorted(required))}")
         endpoints = [
             ep
             for ep in snap.by_kind(NodeKind.API_ENDPOINT)

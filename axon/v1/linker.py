@@ -21,7 +21,15 @@ from axon.v1.endpoint_catalog import (
 from axon.v1.endpoint_catalog import EndpointIndex as EndpointIndex
 from axon.v1.facts import HttpFact, normalize_path
 from axon.v1.graph import GraphSnapshot
-from axon.v1.models import Confidence, EdgeKind, GraphEdge, GraphNode, NodeKind, endpoint_node_id
+from axon.v1.models import (
+    Confidence,
+    EdgeKind,
+    GraphEdge,
+    GraphNode,
+    NodeKind,
+    endpoint_node_id,
+    is_graphql,
+)
 from axon.v1.servicemap import ClientDecl, ServiceMap
 
 _HTTP_AUTHORITY = re.compile(r"^(?:https?:)?//([^/?#]+)", re.IGNORECASE)
@@ -63,7 +71,7 @@ def _caller_clients(
 def declared_operation_clients(
     fact: HttpFact, sm: ServiceMap | None, from_service: str | None
 ) -> list[ClientDecl]:
-    if not fact.call_name:
+    if not fact.call_name or fact.via == "axios":
         return []
     clients = _caller_clients(fact, sm, from_service)
     if fact.client_id:
@@ -84,6 +92,26 @@ def client_target_scopes(clients: list[ClientDecl], repo: str) -> frozenset[Serv
         for client in clients
         if client.target_service
     )
+
+
+def declared_base_targets(
+    sm: ServiceMap, repo_id: str, url: str, from_service: str
+) -> set[ServiceRef]:
+    """Resolve a GraphQL URI against caller-owned clients and local providers."""
+    ref = base_reference(url)
+    clients = {
+        (client.target_repo or repo_id, client.target_service)
+        for service in sm.services
+        if service.id == from_service
+        for client in service.clients
+        if client.target_service
+        and any(_base_prefix(base, url, ref) is not None for base in client.base_urls)
+    }
+    return clients or {
+        (repo_id, service.id)
+        for service in sm.services
+        if any(_base_prefix(base, url, ref) is not None for base in service.base_urls)
+    }
 
 
 def declared_base_prefixes(
@@ -158,6 +186,13 @@ def operation_candidates(
     return index.by_operation(fact.call_name, scopes=local)
 
 
+def dynamic_method(fact: HttpFact) -> bool:
+    """These parsers distinguish a computed verb from a library default."""
+    return fact.method == "UNKNOWN" or (
+        not fact.method and fact.via in {"axios", "net-http", "resttemplate"}
+    )
+
+
 def resolve_http(
     fact: HttpFact,
     index: EndpointCatalog,
@@ -199,7 +234,7 @@ def resolve_http(
                     Confidence.MANUAL,
                     f"manual:{source}#{link.id}" if link.id else f"manual:{source}",
                 )
-    if fact.method == "UNKNOWN":
+    if dynamic_method(fact):
         return None
     # Rung 1: declared client target service + operation name or generated source URL.
     clients = declared_operation_clients(fact, sm, from_service)
@@ -242,7 +277,7 @@ def resolve_http(
         return None
     # An unmatched concrete authority cannot use local path or operation coincidence.
     authority = _HTTP_AUTHORITY.match(fact.url)
-    if authority and "{" not in authority.group(1):
+    if authority and (fact.via == "axios" or "{" not in authority.group(1)):
         return None
     # Rung 1.6: a symbolic base without declared scope may use unique path
     # evidence. Keep it ambiguous until the caller-wide agreement pass.
@@ -329,6 +364,7 @@ def reconcile_path_fallbacks(
             endpoint = target(edge.to_id)
             if (
                 endpoint.kind == NodeKind.API_ENDPOINT
+                and not is_graphql(endpoint)
                 and not edge.evidence.rule.startswith("path-fallback:suffix")
                 and not edge.evidence.rule.endswith("(many-binding)")
             ):
@@ -351,6 +387,7 @@ def reconcile_path_fallbacks(
                 continue
             if (
                 edge.evidence.rule == "match:literal-param"
+                and not is_graphql(target(edge.to_id))
                 and (target(edge.to_id).repo_id, target(edge.to_id).service_id) == target_service
             ):
                 edge.confidence = Confidence.INFERRED
@@ -371,6 +408,7 @@ def reconcile_path_fallbacks(
                 if (
                     cid in snap.nodes or (catalog is not None and catalog.get_node(cid) is not None)
                 )
+                and not is_graphql(target(cid))
                 and (target(cid).repo_id, target(cid).service_id) == target_service
             ]
             if (
