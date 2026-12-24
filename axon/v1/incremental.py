@@ -272,7 +272,9 @@ def _index_and_publish(
         else:
             content_hash = hashlib.sha256((root / path).read_bytes()).hexdigest()
         fact_key = old.facts_cache_key if old and path not in changed and reason is None else ""
-        if not fact_key and Path(path).suffix in PARSER_VERSIONS:
+        # An unreadable file has no content hash. Its degraded state schedules
+        # another attempt without trying to read it again during publication.
+        if content_hash and not fact_key and Path(path).suffix in PARSER_VERSIONS:
             fact_key = cache_key(
                 Path(path).suffix, PARSER_VERSIONS[Path(path).suffix], (root / path).read_bytes()
             )

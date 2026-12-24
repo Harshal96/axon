@@ -44,6 +44,20 @@ def test_bootstrap_mutual_contracts_and_verify_shared_graph(tmp_path, monkeypatc
         assert verified.json()["publication_id"] == result.json()["publication_id"]
 
 
+def test_batch_reports_partial_graph_only_for_the_affected_repository(tmp_path, monkeypatch):
+    monkeypatch.setenv("AXON_INDEX_WORKERS", "1")
+    a = _repo(tmp_path, "a", "b")
+    b = _repo(tmp_path, "b", "a")
+    (b / "broken.py").write_text("def broken(:\n")
+    with TestClient(create_app()) as client:
+        result = client.post("/api/v1/index/batch", json={"repo_paths": [str(a), str(b)]})
+        assert result.status_code == 200, result.text
+        assert result.json()["repository_status"] == {
+            "a": {"graph_status": "complete", "file_degraded": 0},
+            "b": {"graph_status": "partial", "file_degraded": 1},
+        }
+
+
 def test_bad_batch_contract_leaves_both_repositories_unpublished(tmp_path, monkeypatch):
     monkeypatch.setenv("AXON_INDEX_WORKERS", "1")
     a = _repo(tmp_path, "a", "b")

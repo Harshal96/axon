@@ -654,3 +654,42 @@ def test_target_api_scope_keeps_remote_incoming_callers(tmp_path):
     index_remote(b, store, tmp_path)
     _, _, result = index_remote(b, store, tmp_path, api="GET /entries")
     assert any(caller["repo_id"] == "A" for caller in result["callers"])
+
+
+@pytest.mark.parametrize("failure", ["read", "parse"])
+def test_failed_file_is_partial_and_retried_on_same_commit(tmp_path, monkeypatch, failure):
+    from axon.v1.api import _already_indexed
+    from axon.v1.incremental import index_and_publish
+
+    root = tmp_path / "repo"
+    root.mkdir()
+    revision = fixture_repo(root)
+    store = MemoryStore()
+    parse = PARSERS[".py"]
+    read = Path.read_bytes
+
+    def unreadable(path):
+        if path == root / "app/module0.py":
+            raise PermissionError("unreadable source")
+        return read(path)
+
+    def fail_one(path, text):
+        if path == "app/module0.py":
+            raise ValueError("unexpected parser failure")
+        return parse(path, text)
+
+    options = {"commit": revision, "state_dir": tmp_path / "state", "use_cache": False}
+    with monkeypatch.context() as patch:
+        if failure == "read":
+            patch.setattr(Path, "read_bytes", unreadable)
+        else:
+            patch.setitem(PARSERS, ".py", fail_one)
+        partial, _, _ = index_and_publish(root, store, **options)
+    marker = partial.by_kind(NodeKind.REPO)[0].props
+    assert (marker["graph_status"], marker["file_degraded"]) == ("partial", "1")
+    assert _already_indexed(store, root, revision) is None
+    repaired, _, report = index_and_publish(root, store, **options)
+    assert report["mode"] == "incremental"
+    assert repaired.by_kind(NodeKind.REPO)[0].props["graph_status"] == "complete"
+    assert any(s.file == "app/module0.py" for s in repaired.by_kind(NodeKind.SYMBOL))
+    assert _already_indexed(store, root, revision) is not None

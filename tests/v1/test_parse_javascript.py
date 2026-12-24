@@ -92,6 +92,53 @@ def test_syntax_error_is_reported_at_source_line():
     assert [(d.severity, d.line) for d in facts.diagnostics] == [("file-degraded", 2)]
 
 
+def test_literal_nul_in_javascript_strings_and_template_fragments():
+    facts = parse_javascript(
+        "keys.mjs",
+        """const key = (a, b) => `${a}\0${b}`;
+const split = value => value.split("\0");
+export function read(value) { return split(key('a\0b', value)); }
+import 'prefix\0suffix';
+""",
+    )
+    assert not facts.diagnostics
+    assert facts.imports == ["prefix\0suffix"]
+    assert [(c.called, c.line) for c in facts.calls] == [("split", 3), ("key", 3)]
+
+
+@pytest.mark.parametrize("extension", ["jsx", "tsx"])
+@pytest.mark.parametrize("text", ["&#119070;", "Tea & Coffee", "A & B &amp; C &#119070;"])
+def test_jsx_text_preserves_expression_calls_and_literals(extension, text):
+    facts = parse_javascript(
+        f"upload.{extension}",
+        f"""import axios from 'axios';
+export const Upload = ready => <div>
+  <span>{text}</span>
+  {{ready && <button onClick={{() => axios.get('/items?a=1&b=2')}}>{text}</button>}}
+</div>;
+""",
+    )
+    assert not facts.diagnostics
+    assert [(c.url, c.caller, c.line) for c in facts.http_calls] == [
+        ("/items?a=1&b=2", "Upload.<callback@4:30>", 4)
+    ]
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        "const broken = \0value;",
+        "const broken = `ok\0${x + }`;",
+        "const broken = <div>Tea & Coffee {value &}</div>;",
+        "const good = <p>&#119070;</p>; const broken = ;",
+    ],
+)
+def test_text_recovery_never_accepts_broken_code(source):
+    facts = parse_javascript("bad.tsx", source)
+    assert [d.severity for d in facts.diagnostics] == ["file-degraded"]
+    assert not facts.symbols
+
+
 def test_module_level_transport_and_separate_callback_owners():
     facts = parse_javascript(
         "bootstrap.mjs",

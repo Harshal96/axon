@@ -19,7 +19,7 @@ from rich.table import Table
 from axon.v1 import ask as ask_mod
 from axon.v1.graph import GraphSnapshot
 from axon.v1.impact import ImpactResult, compute_impact, git_changed_files, render_markdown
-from axon.v1.indexer import index_repo
+from axon.v1.indexer import index_repo, index_status
 from axon.v1.models import NodeKind, endpoint_label
 from axon.v1.onboard import refresh_repo, scan_repo
 from axon.v1.store import Neo4jStore, load_snapshot_file, save_snapshot_file
@@ -169,6 +169,18 @@ def jobs_cancel_cmd(
     console.print(f"job {job_id}: cancel requested (status: {job.get('status')})")
 
 
+def _print_graph_status(result: dict) -> None:
+    if result.get("graph_status") == "partial":
+        count = result["file_degraded"]
+        noun = "file" if count == 1 else "files"
+        console.print(
+            f"[yellow]Partial graph[/yellow] ({count} {noun} affected). "
+            "Missing endpoints and calls are unknown."
+        )
+    elif result.get("graph_status") == "unsound":
+        console.print("[red]Unsound graph[/red]. Check diagnostics before using this graph.")
+
+
 def _print_job_result(job: dict) -> None:
     result = job.get("result") or {}
     if not result:
@@ -191,6 +203,7 @@ def _print_job_result(job: dict) -> None:
         console.print("[yellow]axon upgraded since last index; re-indexing[/yellow]")
     services = ", ".join(str(s) for s in result.get("services", []))
     console.print(f"repo={result.get('repo')} services=[{services}]")
+    _print_graph_status(result)
     console.print(f"nodes={result.get('nodes')} edges={result.get('edges')}")
     for item in (result.get("unresolved") or [])[:20]:
         console.print(f"[yellow]unresolved:[/yellow] {item}")
@@ -479,9 +492,11 @@ def index_cmd(
 
     # Use this call's committed repository view, never a later store publication.
     report = {**focused_result(before, snap, sm.repo, selected), **indexing}
+    status = index_status(snap, sm.repo)
     if json_output:
-        typer.echo(__import__("json").dumps({"repo": sm.repo, **report}))
+        typer.echo(__import__("json").dumps({"repo": sm.repo, **status, **report}))
         return
+    _print_graph_status(status)
     _print_lost_links(report)
     table = Table(title=f"Indexed {sm.repo}")
     table.add_column("Service")
@@ -599,6 +614,10 @@ def index_batch_cmd(
         typer.echo(json.dumps(result))
     else:
         console.print(f"Indexed {', '.join(result['repositories'])}", markup=False)
+        for repo, status in result.get("repository_status", {}).items():
+            if status.get("graph_status") in {"partial", "unsound"}:
+                console.print(f"{repo}: ", end="", markup=False)
+                _print_graph_status(status)
         _print_lost_links(result)
 
 

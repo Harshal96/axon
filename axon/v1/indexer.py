@@ -69,7 +69,12 @@ from axon.v1.servicemap import (
     owner_of,
     service_map_fingerprint,
 )
-from axon.v1.source_languages import GRAPHQL_SUFFIXES, JS_TS_SUFFIXES, is_source_path
+from axon.v1.source_languages import (
+    GRAPHQL_SUFFIXES,
+    JS_TS_SUFFIXES,
+    LANGUAGE_BY_SUFFIX,
+    is_source_path,
+)
 from axon.v1.swagger import parse_swagger_file
 
 logger = logging.getLogger(__name__)
@@ -244,6 +249,8 @@ def _parse_one(
     except OSError as exc:
         return rel, "", None, str(exc), False
     suffix = Path(rel).suffix
+    text = raw.decode(encoding="utf-8", errors="replace")
+    digest = hashlib.sha256(text.encode()).hexdigest()
     key = ""
     if cache_base:
         key = cache_key(suffix, PARSER_VERSIONS[suffix], raw)
@@ -252,16 +259,14 @@ def _parse_one(
             hit.path = rel
             if hit.graphql_document is not None:
                 hit.graphql_document.path = rel
-            text = raw.decode(encoding="utf-8", errors="replace")
-            return rel, hashlib.sha256(text.encode()).hexdigest(), hit, "", True
-    text = raw.decode(encoding="utf-8", errors="replace")
+            return rel, digest, hit, "", True
     try:
         facts = PARSERS[suffix](rel, text)
     except Exception as exc:  # parser bugs must not kill the import
-        return rel, "", None, str(exc), False
+        return rel, digest, None, str(exc), False
     if key:
         store_facts(key, facts, Path(cache_base))
-    return rel, hashlib.sha256(text.encode()).hexdigest(), facts, "", False
+    return rel, digest, facts, "", False
 
 
 def _cache_enabled(use_cache: bool | None) -> bool:
@@ -277,6 +282,15 @@ def _worker_count(workers: int | None) -> int:
     if env.isdigit() and int(env) >= 1:
         return int(env)
     return os.cpu_count() or 1
+
+
+def index_status(snap: GraphSnapshot, repo: str) -> dict[str, str | int]:
+    """Project the published repository marker into CLI and API index reports."""
+    props = snap.nodes[repo_node_id(repo)].props
+    if "graph_status" not in props or "file_degraded" not in props:
+        # Legacy snapshots cannot establish how much of the source was parsed.
+        return {}
+    return {"graph_status": props["graph_status"], "file_degraded": int(props["file_degraded"])}
 
 
 def index_repo(
@@ -407,7 +421,7 @@ def index_repo(
     diagnostic_lines: list[str] = []
     total_parse_warnings = 0  # includes per-file truncated counts
     files_with_diagnostics = 0
-    files_with_errors = 0
+    degraded = 0
     with _timed(timings, "parse_s"):
         parsed: list[tuple[str, str, FileFacts | None, str, bool]] = [
             (rel, entry.content_hash, copy.deepcopy(entry.facts), "", True)
@@ -428,10 +442,13 @@ def index_repo(
         for rel, sha256, facts, error, from_cache in sorted(parsed, key=lambda item: item[0]):
             kind_owner = owners[rel]
             if facts is None:
+                # Preserve the failure in incremental state for same-commit retries.
                 timings.files_skipped += 1
-                logger.warning("parse failed %s: %s", rel, error)
-                continue
-            if from_cache:
+                message = "parser failed" if sha256 else "could not read source"
+                logger.warning("%s %s: %s", message, rel, error)
+                facts = FileFacts(rel, LANGUAGE_BY_SUFFIX[Path(rel).suffix])
+                facts.diagnostics.append(ParseDiagnostic(0, "parse-error", message))
+            elif from_cache:
                 timings.files_cached += 1
             else:
                 timings.files_parsed += 1
@@ -439,8 +456,8 @@ def index_repo(
             if facts.diagnostics or facts.diagnostics_truncated:
                 files_with_diagnostics += 1
                 total_parse_warnings += len(facts.diagnostics) + facts.diagnostics_truncated
-                if any(d.category == "SyntaxError" for d in facts.diagnostics):
-                    files_with_errors += 1
+                if any(d.severity == "file-degraded" for d in facts.diagnostics):
+                    degraded += 1
                 for d in facts.diagnostics:
                     if d.category == "SyntaxError":
                         diagnostic_lines.append(f"{rel}:{d.line}: syntax error: {d.message}")
@@ -576,11 +593,11 @@ def index_repo(
     diagnostic_lines.extend(snap.diagnostics)
     timings.suppressed_calls = sum(f.suppressed_calls for f in all_facts)
     repo_marker = snap.nodes[repo_node_id(repo_id)]
-    repo_marker.props["graph_unsound"] = str(
-        any("graph-unsound:" in line for line in diagnostic_lines)
-    ).lower()
-    repo_marker.props["file_degraded"] = str(
-        sum(any(d.severity == "file-degraded" for d in f.diagnostics) for f in all_facts)
+    unsound = any("graph-unsound:" in line for line in diagnostic_lines)
+    repo_marker.props["graph_unsound"] = str(unsound).lower()
+    repo_marker.props["file_degraded"] = str(degraded)
+    repo_marker.props["graph_status"] = (
+        "unsound" if unsound else "partial" if degraded else "complete"
     )
     snap.diagnostics = diagnostic_lines[:MAX_SNAPSHOT_DIAGNOSTICS]
     overflow = len(diagnostic_lines) - len(snap.diagnostics)
@@ -592,15 +609,12 @@ def index_repo(
     timings.parse_warnings = total_parse_warnings
     if total_parse_warnings:
         logger.info(
-            "suppressed %d invalid-escape warning(s) in %d file(s) during parse",
+            "recorded %d parse diagnostic(s) in %d file(s)",
             total_parse_warnings,
             files_with_diagnostics,
         )
-    if files_with_errors:
-        logger.warning(
-            "%d file(s) could not be parsed (syntax error); see diagnostics",
-            files_with_errors,
-        )
+    if degraded:
+        logger.warning("%d file(s) could not be parsed; see diagnostics", degraded)
     for edge in snap.edges:
         source = snap.nodes.get(edge.from_id)
         edge.props.setdefault("owner_file", edge.evidence.file or (source.file if source else ""))

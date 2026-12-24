@@ -242,7 +242,10 @@ def test_legacy_zero_pin_doctor_and_same_commit_require_caller_preparation(tmp_p
     complete = repository("A", "orders")
     complete.nodes["repo::A"] = node
     store.publish_repository(complete, repo_id="A")
-    assert _already_indexed(store, tmp_path, "head")["already_indexed"] is True
+    report = _already_indexed(store, tmp_path, "head")
+    assert report["already_indexed"] is True
+    assert "graph_status" not in report
+    assert "file_degraded" not in report
 
 
 def test_source_warning_adoption_stages_inputs_without_replacing_source(monkeypatch):

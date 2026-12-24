@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
 
 import tree_sitter_javascript
@@ -353,13 +354,46 @@ def _syntax_error(root: Node) -> ParseDiagnostic:
     )
 
 
+def _parse_source(grammar: str, data: bytes) -> Node:
+    parser = Parser(_GRAMMARS[grammar])
+    root = parser.parse(data).root_node
+    if not root.has_error or (b"\0" not in data and b"&" not in data):
+        return root
+
+    # The grammars can mistake a literal NUL for EOF and lose the entire JSX
+    # subtree at a bare ampersand or long entity. Probe with single-byte stand-ins
+    # to locate JSX text, then parse again with all JS operators and URLs intact.
+    masked = bytearray(data.replace(b"\0", b"\x01"))
+    if grammar != "typescript" and b"&" in data:
+        probe = parser.parse(masked.replace(b"&", b"|")).root_node
+        for match in re.finditer(b"&", data):
+            node = probe.descendant_for_byte_range(*match.span())
+            if node and node.type == "jsx_text":
+                masked[match.start()] = ord("|")
+    if masked == data:
+        return root
+
+    recovered = parser.parse(masked).root_node
+    for match in re.finditer(rb"[\x00&]", data):
+        if masked[match.start()] == data[match.start()]:
+            continue
+        node = recovered.descendant_for_byte_range(*match.span())
+        expected = "jsx_text" if match[0] == b"&" else "string_fragment"
+        if not node or node.type != expected:
+            return root
+    # Node.text reads the supplied buffer. Restore literal values for extraction
+    # without moving any byte offsets, columns or lines.
+    masked[:] = data
+    return recovered
+
+
 def parse_javascript(path: str, text: str) -> FileFacts:
     suffix = Path(path).suffix.lower()
     language = LANGUAGE_BY_SUFFIX[suffix]
     facts = FileFacts(path, language)
     grammar = "tsx" if suffix == ".tsx" else language
     data = text.encode()
-    root = Parser(_GRAMMARS[grammar]).parse(data).root_node
+    root = _parse_source(grammar, data)
     if root.has_error:
         facts.diagnostics.append(_syntax_error(root))
         return facts

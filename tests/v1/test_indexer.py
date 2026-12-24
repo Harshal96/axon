@@ -489,6 +489,27 @@ def test_index_aggregates_parse_diagnostics(tmp_path):
     assert len(snap.diagnostics) == 2
     assert snap.diagnostics[0].startswith("svc/a.py:1: invalid escape sequence")
     assert snap.diagnostics[1].startswith("svc/a.py:2: invalid escape sequence")
+    assert snap.by_kind(NodeKind.REPO)[0].props["graph_status"] == "complete"
+
+
+def test_unsound_takes_precedence_over_partial_even_when_diagnostics_are_capped(
+    tmp_path, monkeypatch
+):
+    monkeypatch.setattr("axon.v1.indexer.MAX_SNAPSHOT_DIAGNOSTICS", 1)
+    methods = "\n".join(f" def handle_{i}(self): pass" for i in range(26))
+    repo = _mini_repo(
+        tmp_path,
+        {
+            "svc/bad.py": "def broken(:\n",
+            "svc/dispatch.py": "class D:\n def run(self, name): getattr(self, f'handle_{name}')()\n"
+            + methods,
+        },
+    )
+    snap, _ = index_repo(repo, workers=1, use_cache=False)
+    marker = snap.by_kind(NodeKind.REPO)[0].props
+    assert marker["graph_status"] == "unsound"
+    assert marker["graph_unsound"] == "true"
+    assert marker["file_degraded"] == "1"
 
 
 def test_index_no_stderr_noise_under_pool(tmp_path, capfd):

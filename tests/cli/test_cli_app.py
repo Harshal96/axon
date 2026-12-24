@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 import pytest
@@ -26,7 +27,42 @@ def test_index_command_reports_parse_warnings_once(tmp_path) -> None:
     )
     assert result.exit_code == 0, result.output
     assert result.output.count("parse warnings:") == 1
+    assert "Partial graph" not in result.output
     assert "<unknown>:" not in result.output
+
+
+def test_index_reports_partial_graph_for_planning(tmp_path) -> None:
+    (tmp_path / "axon.yaml").write_text("repo: demo\nservices: [{id: svc, roots: ['.']}]\n")
+    (tmp_path / "broken.py").write_text("def broken(:\n")
+    args = ["index", "--repo", str(tmp_path), "--no-cache", "--local"]
+    result = runner.invoke(cli_app_module.app, args)
+    assert result.exit_code == 0, result.output
+    assert "Partial graph" in result.output
+    report = runner.invoke(cli_app_module.app, [*args, "--json"])
+    assert report.exit_code == 0, report.output
+    body = json.loads(report.stdout)
+    assert (body["graph_status"], body["file_degraded"]) == ("partial", 1)
+
+
+def test_index_batch_names_the_partial_repository(monkeypatch):
+    class Client:
+        def index_batch(self, repos):
+            return {
+                "repositories": repos,
+                "repository_status": {
+                    "a": {"graph_status": "complete", "file_degraded": 0},
+                    "b": {"graph_status": "partial", "file_degraded": 1},
+                },
+            }
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(cli_app_module, "_client_or_exit", lambda api_url: Client())
+    result = runner.invoke(cli_app_module.app, ["index-batch", "--repo", "a", "--repo", "b"])
+    assert result.exit_code == 0, result.output
+    assert "b: Partial graph" in result.output
+    assert result.output.count("Partial graph") == 1
 
 
 def test_index_command_lists_services() -> None:

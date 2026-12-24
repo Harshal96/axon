@@ -28,6 +28,32 @@ def test_index_response_has_timings(fixtures):
         assert isinstance(body["parse_warning_samples"], list)
 
 
+def test_partial_index_preserves_good_endpoints_and_clears_on_repair(tmp_path, monkeypatch):
+    monkeypatch.setenv("AXON_STATE_DIR", str(tmp_path / "state"))
+    (tmp_path / "axon.yaml").write_text("repo: demo\nservices: [{id: api, roots: [src]}]\n")
+    src = tmp_path / "src"
+    src.mkdir()
+    (src / "app.py").write_text(
+        "from fastapi import FastAPI\napp = FastAPI()\n@app.get('/items')\ndef items(): pass\n"
+    )
+    broken = src / "broken.py"
+    broken.write_text("def broken(:\n")
+    with TestClient(create_app()) as c:
+        for status, count in [("partial", 1), ("complete", 0)]:
+            result = c.post("/api/v1/index", json={"repo_path": str(tmp_path)}).json()
+            assert (result["graph_status"], result["file_degraded"]) == (status, count)
+            (repo,) = c.get("/api/v1/repos").json()
+            props = repo["props"]
+            assert props["graph_status"] == status
+            assert props["file_degraded"] == str(count)
+            assert props["graph_unsound"] == "false"
+            (api,) = c.get("/api/v1/apis?repo=demo").json()
+            assert api["props"]["path"] == "/items"
+            if count:
+                assert "src/broken.py:1: syntax error" in result["parse_warning_samples"][0]
+                broken.write_text("def fixed(): pass\n")
+
+
 def test_index_job_completes_and_publishes(fixtures):
     import time
 
@@ -46,6 +72,7 @@ def test_index_job_completes_and_publishes(fixtures):
             time.sleep(0.05)
         assert job["status"] == "done", job
         assert job["result"]["repo"]
+        assert job["result"]["graph_status"] == "complete"
         assert job["timings"]["files_total"] > 0
         apis = c.get("/api/v1/apis").json()
         assert apis

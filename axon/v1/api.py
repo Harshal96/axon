@@ -36,7 +36,7 @@ from axon.v1.incremental import (
     index_and_publish,
     publication_result,
 )
-from axon.v1.indexer import IndexCancelled, IndexTimings, index_repo
+from axon.v1.indexer import IndexCancelled, IndexTimings, index_repo, index_status
 from axon.v1.jobs import JOBS
 from axon.v1.llm import client_from_settings
 from axon.v1.models import GraphNode, NodeKind, endpoint_label, is_graphql, repo_node_id
@@ -117,6 +117,7 @@ def index_batch(request: Request, body: BatchIndexRequest) -> dict[str, Any]:
     return {
         **publication_result(committed),
         "repositories": repositories,
+        "repository_status": {repo: index_status(committed, repo) for repo in repositories},
         "lost_cross_repo_links": link_losses[:50],
         "lost_cross_repo_link_count": len(link_losses),
     }
@@ -611,6 +612,7 @@ def _index_result(snap: GraphSnapshot, repo: str, services: list[str]) -> dict[s
     return {
         **publication_result(snap),
         "repo": repo,
+        **index_status(snap, repo),
         "services": services,
         "nodes": len(snap.nodes),
         "edges": len(snap.edges),
