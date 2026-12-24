@@ -239,7 +239,35 @@ uv run axon workspace-graph --plugin "$PWD/examples/graph-plugins/cross-repo.py"
 The [example plugin](examples/graph-plugins/) counts cross-repository calls.
 Plugins can be written in any language. The CLI sends one JSON object to
 the executable you select. Run only trusted plugins, since they have your
-operating system permissions. The server never runs plugin code.
+operating system permissions. The HTTP API cannot register or load code.
+
+### Rebuild with an index plugin
+
+Keep private client bindings outside the indexed repositories. Run a local
+batch with the same trusted Python file on each rebuild.
+
+```sh
+axon index-batch --local --repo /checkouts/shop --repo /checkouts/billing \
+  --index-plugin /opt/axon-plugins/client.py --out /tmp/shop-graph.json
+```
+
+An index plugin runs after Axon links the combined catalog and before it
+checks each repository's golden expectations. A failed build leaves the
+previous snapshot in place. The [runnable example](examples/index-plugins/)
+shows how to require a particular cross-repository call. Plugins run with your
+permissions. Trust and review their code before running them.
+
+Use `axon workspace-graph --snapshot /tmp/shop-graph.json` for a local export.
+To inspect the file in the web UI, start `axon-server --snapshot /tmp/shop-graph.json`
+and run `npm run dev` in `web/`. This [read-only API](docs/v1.md#local-index-plugins)
+binds to loopback. Restart it to load a new snapshot. In **Workspace graph**,
+choose **Async flows** to inspect any plugin-supplied queues, events, jobs
+and outbox deliveries separately from API calls. **APIs consumed** shows
+source locations, known external dependencies and unresolved destinations.
+
+To classify libraries and scripts without assigning them to an API service,
+preview `axon roots add --repo /checkouts/shop --shared lib --standalone tools --dry-run`.
+Use `--apply` after checking the diff.
 
 ## Maintain a graph
 
@@ -261,14 +289,29 @@ services:
     roots: [shop]
 ```
 
-Listing an SDL file in `specs` is sufficient to publish its fields. The
-TypeScript adapter also recognizes SDL and resolver maps passed to Apollo
-Server. For client linking, Axon matches the origin in a bound Apollo Client's
-URI and the path where Express mounts that server. For example, submitting
-`query OrderPage { current: order(id: "1") { id } status }` to that service
-can link the calling function to both `Query.order` and `Query.status`.
-Unused documents produce no callers. Try the [mixed Apollo and REST fixture](tests/fixtures/evals/typescript-apollo)
-or see the [supported patterns and limits](docs/v1.md#graphql).
+Listing SDL in `specs` publishes the root fields. Axon detects Apollo Server
+mounts in Express and Strawberry GraphQL routers in FastAPI. A bound Apollo
+client, React hook or GraphQL POST through Axios or fetch can then link to
+each selected field. Unused documents produce no callers.
+
+For a frontend and provider in separate checkouts, give each its own
+`axon.yaml` with a unique repository ID. Index them together or in either order.
+
+```bash
+axon index-batch --repo /checkouts/shop --repo /checkouts/orders
+```
+
+Open **APIs consumed** from the shop service. Select **GraphQL**, expand
+a field to inspect the caller and document locations, then use **Graph** to
+see the destination. The **Schema mismatches** filter shows operations that
+failed validation. Reindexing either checkout refreshes the links.
+
+Axon checks the mount and origin using source and configuration evidence.
+For an ambiguous destination, declare a caller client with `base_urls`,
+`target_repo` and `target_service`. One binding can cover all its operations.
+See [discovery rules and limitations](docs/v1.md#graphql), the
+[React fixture](tests/fixtures/evals/typescript-apollo-react) and the
+[Strawberry fixture](tests/fixtures/evals/python-strawberry).
 
 ### Local corrections
 

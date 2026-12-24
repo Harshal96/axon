@@ -26,6 +26,9 @@ that the new behavior is the intended contract.
 | TypeScript | Express | `typescript-express-axios` | An inline handler reaches a helper using an imported Axios instance. Its configured base selects the catalog service when two routes share a path. A config-object call retains an external audit URL. |
 | GraphQL | SDL | `graphql-sdl` | Declared split schemas, custom query/mutation/subscription roots, list signatures, client-side copies and schema-only fields |
 | TypeScript | Apollo | `typescript-apollo` | A client selects two fields through an alias and a composed fragment. Its provider resolver reaches a REST endpoint. Additional calls exercise a mutation, an imported document and unresolved targets. |
+| Python | Strawberry | `python-strawberry` | A FastAPI router prefix supplies a custom mount for a declared SDL schema. An Apollo client calls a query and a mutation at that mount. |
+| TypeScript | Apollo React | `typescript-apollo-react` | A provider-backed component uses an imported query, alias and fragment. An explicit client handles a mutation. A cache-only read creates no caller. |
+| JavaScript | GraphQL over HTTP | `javascript-graphql-http` | Fetch and Axios link to selected fields without duplicate HTTP transport edges. A separate health request stays an HTTP call. |
 
 Known limitations are still documented in `docs/v1.md`. In particular:
 FastAPI prefixes from cross-file `include_router()` composition, Django REST
@@ -62,7 +65,7 @@ Each file in `tests/evals/cases/` contains:
 - `services` — exact service ids expected in the graph
 - `endpoints` — exact `service`, `method`, and `path`, plus `handler`,
   `framework`, `source`, and `operation_id` when they are part of the contract
-- `links` — endpoint-to-endpoint or endpoint-to-`external:` outbound refs
+- `links` — outbound refs from endpoints or direct calls from source symbols
 - `service_map` — aggregated service edges and counts
 - `source_files` and `unresolved_count` — guard against silent parser drops
 
@@ -70,6 +73,13 @@ HTTP endpoint refs use `service:METHOD /path`. GraphQL endpoint refs use
 `service:RootType.field`. Case rows identify a GraphQL endpoint with
 `service` and `coordinate` and can assert its operation kind and return type.
 Unresolved external HTTP targets use `external:METHOD /path`.
+
+For callers without an inbound API, use a source such as
+`symbol:ui/App.tsx::Availability`. Including a symbol source checks the
+complete set of direct symbol-to-target pairs in that fixture in addition to
+the usual endpoint links. This catches unexpected calls from cache reads
+and duplicate HTTP transport edges. The service map still counts only
+calls reachable from an endpoint.
 
 ## Add a language or framework
 

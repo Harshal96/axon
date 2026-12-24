@@ -17,6 +17,7 @@ from pydantic import BaseModel, Field
 from axon.v1 import ask as ask_mod
 from axon.v1.api_fix import CorrectionRequest
 from axon.v1.ask import AskResponse
+from axon.v1.consumed import consumed_apis
 from axon.v1.functions import (
     function_detail,
     owner_of_node,
@@ -210,7 +211,10 @@ def remove_repo(request: Request, repo_id: str) -> dict[str, Any]:
     with JOBS.index_lock("", repo_id):
         if repo_node_id(repo_id) not in store.load().nodes:
             raise HTTPException(status_code=404, detail="unknown repository")
-        committed = store.remove_repository(repo_id)
+        try:
+            committed = store.remove_repository(repo_id)
+        except ValueError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
         JOBS.cancel_queued_indexes(repo_id)
     return {
         "repo": repo_id,
@@ -264,6 +268,12 @@ def list_apis(
             )
         rows.append(row)
     return rows
+
+
+@router.get("/consumed")
+def list_consumed(request: Request, repo_id: str = "", service_id: str = "") -> dict[str, Any]:
+    """Group direct API calls by target, filtering on the caller's ownership."""
+    return consumed_apis(_snap(request), repo_id, service_id)
 
 
 @router.get("/apis/{endpoint_id:path}/graph")
@@ -334,11 +344,16 @@ def api_detail(request: Request, endpoint_id: str) -> dict[str, Any]:
 
 
 @router.get("/api-view")
-def api_view(request: Request, endpoint_id: str) -> dict[str, Any]:
+def api_view(
+    request: Request, endpoint_id: str, graph_page: Annotated[int, Query(ge=0)] = 0
+) -> dict[str, Any]:
     """Read detail and graph from one request-scoped publication."""
+    detail = api_detail(request, endpoint_id)
+    snap = _snap(request)
+    graph = snap.api_graph(endpoint_id, graph_page=graph_page)
     return {
-        "detail": api_detail(request, endpoint_id),
-        "graph": api_graph(request, endpoint_id),
+        "detail": detail,
+        "graph": {"publication_id": snap.publication_id, **graph},
     }
 
 

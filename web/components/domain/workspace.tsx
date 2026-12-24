@@ -29,6 +29,10 @@ export function WorkspaceFlow({ map, route, select }: {
   }, []);
 
   const { left, right, edges } = map;
+  const asyncMode = route.flow === "async";
+  const source = asyncMode ? "Producer" : "Caller";
+  const target = asyncMode ? "Consumer" : "Destination";
+  const unit = asyncMode ? "flow" : "call";
   // Fit both columns to the available space, scrolling before labels overlap.
   const step = Math.max(42, Math.min(58, Math.floor(height / right.length)));
   const from = route.from, to = route.to;
@@ -45,8 +49,8 @@ export function WorkspaceFlow({ map, route, select }: {
       const external = group.kind === "external" || group.kind === "unresolved";
       const status = group.status && group.status !== "complete" ? group.status : "";
       const sub = external ? group.kind === "external" ? "External provider" : "Target unknown"
-        : group.kind === "unowned" ? "Owner unknown" : plural(group.apis, "API");
-      const label = `${outbound ? "Caller" : "Destination"} ${group.label} · ${sub}${status && ` · ${status}`} · ${plural(count, "call")}`;
+        : group.kind === "unowned" ? "No service" : plural(group.apis, "API");
+      const label = `${outbound ? source : target} ${group.label} · ${sub}${status && ` · ${status}`} · ${plural(count, unit)}`;
       return <button className={cx("workspace-node", group.kind, selected && "selected",
         !route.upstream && !selected && !connected.has(group) && (from || to) && "muted")}
         key={group.id} type="button" title={label} aria-label={label} aria-pressed={selected}
@@ -58,9 +62,9 @@ export function WorkspaceFlow({ map, route, select }: {
     })}
   </div>;
 
-  return <section className="workspace-flow" aria-label="Directed call graph">
+  return <section className="workspace-flow" aria-label={asyncMode ? "Async flow graph" : "Directed call graph"}>
     <div className="workspace-bar">
-      <strong>Callers</strong><ArrowRight size={14} aria-hidden /><strong>Destinations</strong>
+      <strong>{source}s</strong><ArrowRight size={14} aria-hidden /><strong>{target}s</strong>
       <span className="spacer" />
       {dense ? <span className="muted">Flow paused for large graph</span>
         : <FlowToggle animate={animate} setAnimate={setPlaying} reduced={reduced} />}
@@ -68,7 +72,7 @@ export function WorkspaceFlow({ map, route, select }: {
     <div className="workspace-scroll" ref={viewport}>
       <div className="workspace-grid" style={{ gridAutoRows: right.length * step }}>
         {column(left, "from")}
-        <svg ref={wires} width="100%" height="100%" className="workspace-wires" aria-label="Call connections">
+        <svg ref={wires} width="100%" height="100%" className="workspace-wires" aria-label={asyncMode ? "Async connections" : "Call connections"}>
           <defs><FlowArrow /></defs>
           {edges.map(({ from: a, to: b, count }, i) => {
             const y1 = positions.get(a)!, y2 = positions.get(b)!;
@@ -76,7 +80,7 @@ export function WorkspaceFlow({ map, route, select }: {
             const active = route.upstream || ((!from || from === a.id) && (!to || to === b.id));
             const selected = a.id === from && b.id === to;
             const choose = () => selected ? select() : select(a.id, b.id);
-            const title = `${a.label} → ${b.label} · ${plural(count, "call")}`;
+            const title = `${a.label} → ${b.label} · ${plural(count, unit)}`;
             return <g key={JSON.stringify([a.id, b.id])} className={cx("workspace-edge", !active && "faint")}
               role="button" tabIndex={0} aria-pressed={selected} aria-label={title}
               onClick={choose} onKeyDown={e => {

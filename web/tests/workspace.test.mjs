@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { callExplanation, selectWorkspaceLink, workspaceMap } from "../base/workspace.ts";
 import { parseRoute, resolveRoute, routeUrl } from "../base/routing.ts";
+import { indexOrigin, serviceOwner } from "../base/utils.ts";
 import { fetchWorkspace } from "../src/lib/live-client.ts";
 import { fetchWorkspace as demoWorkspace } from "../src/lib/demo-client.ts";
 
@@ -124,4 +125,70 @@ test("workspace graph uses one snapshot request and the demo derives its own cal
     assert.equal(map.groups.get("service::fixture-monorepo::payment").incoming, 2);
     assert.deepEqual(urls, ["/api/v1/workspace-graph"]);
   } finally { globalThis.fetch = original; }
+});
+
+test("plugin calls retain provenance, external HTTP and schema failures have distinct explanations", () => {
+  const target = api("stock", "/items");
+  const plugin = { ...call([], target), service_id: "", plugin: "client-bindings" };
+  const native = { ...call([], target), plugin: "" };
+  const data = { nodes: [target], calls: [native, plugin], index_plugins: ["client-bindings"] };
+  const map = workspaceMap(data, { kind: "workspace", q: "Bindings", group: "service" });
+  assert.deepEqual(map.evidence.map(row => row.call), [plugin]);
+  assert.equal(map.edges[0].from.kind, "unowned");
+  assert.equal(serviceOwner(plugin.repo_id, plugin.service_id), "worker::No service");
+  assert.equal(indexOrigin(plugin.plugin), "Plugin · client-bindings");
+  assert.equal(indexOrigin(native.plugin), "Native");
+  assert.equal(indexOrigin(undefined), "");
+  assert.match(callExplanation(native, { kind: "external" }), /external provider/);
+  assert.match(callExplanation({ ...native, rule: "unresolved:graphql-unknown-field" },
+    { kind: "unresolved" }), /indexed GraphQL schema/);
+});
+
+test("async flows group by exact symbol owners, separately from API calls and upstream traversal", () => {
+  const a = api("shop", "/submit"), b = api("stock", "/reserve");
+  const queue = {
+    source_id: "symbol::shop::send", source_repo: "shop", source_service: "common",
+    target_id: "symbol::stock::receive", target_repo: "stock", target_service: "common",
+    channel: "shipments", kind: "queue", rule: "channel", plugin: "queue-bindings",
+    file: "dispatch.ts", line: 4, target_file: "worker.ts", target_line: 14,
+  };
+  const job = { ...queue, kind: "job", channel: "refresh", source_service: "", target_service: "batch",
+    source_id: "symbol::shop::enqueue", target_id: "symbol::stock::update", target_file: "batch.ts" };
+  const data = { nodes: [a, b], calls: [call([b], a)], async_flows: [queue, job] };
+  const apiMap = workspaceMap(data, { kind: "workspace", to: "repo::shop", upstream: true });
+  assert.deepEqual(apiMap.flowEvidence, []);
+  assert.equal(apiMap.edges[0].from.repo, "stock");
+  const route = { kind: "workspace", flow: "async" };
+  const map = workspaceMap(data, route);
+  assert.deepEqual(map.evidence, []);
+  assert.deepEqual(map.flowEvidence, [queue, job]);
+  assert.deepEqual(map.edges.map(e => [e.from.id, e.to.id, e.count]), [["repo::shop", "repo::stock", 2]]);
+  const byService = { ...route, group: "service" };
+  const selected = selectWorkspaceLink(byService, "unowned::shop", "service::stock::batch");
+  assert.deepEqual(workspaceMap(data, selected).flowEvidence, [job]);
+  for (const q of ["SHIPMENTS", "worker.ts", "shop::common", "stock::receive"]) {
+    assert.deepEqual(workspaceMap(data, { ...byService, q }).flowEvidence, [queue]);
+  }
+  const url = new URL(routeUrl({ ...selected, q: "queue-bindings" }), "http://localhost");
+  url.searchParams.set("upstream", "true");
+  assert.deepEqual(parseRoute(url), { ...selected, q: "queue-bindings" });
+  assert.deepEqual(workspaceMap({ ...data, async_flows: undefined }, route).edges, []);
+  const sameService = { ...queue, target_repo: "shop", target_id: "symbol::shop::receive" };
+  const handoff = workspaceMap({ ...data, async_flows: [sameService] },
+    selectWorkspaceLink(byService, "service::shop::common", "service::shop::common"));
+  assert.deepEqual(handoff.flowEvidence, [sameService]);
+  assert.equal(handoff.edges[0].from, handoff.edges[0].to);
+  assert.equal(handoff.edges[0].from.outgoing, 1);
+  assert.equal(handoff.edges[0].to.incoming, 1);
+});
+
+test("service grouping keeps standalone projects visible and shared code searchable without adding extra groups", () => {
+  const target = api("inventory", "/items");
+  const nodes = [repo("shared"), repo("library"), repo("inventory"), target];
+  const data = { nodes, calls: [{ ...call([], target), service_id: "", repo_id: "shared" }] };
+  const route = { kind: "workspace", group: "service" };
+  const map = workspaceMap(data, route);
+  assert.deepEqual(map.left.map(g => g.id), ["service::inventory::common", "unowned::library", "unowned::shared"]);
+  assert.equal(map.groups.get("unowned::library").outgoing, 0);
+  assert.equal(workspaceMap(data, { ...route, q: "no service" }).evidence.length, 1);
 });

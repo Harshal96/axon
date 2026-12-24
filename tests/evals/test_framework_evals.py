@@ -27,6 +27,9 @@ EXPECTED_SUPPORTED = {
     ("typescript", "express"),
     ("graphql", "sdl"),
     ("typescript", "apollo"),
+    ("python", "strawberry"),
+    ("typescript", "apollo-react"),
+    ("javascript", "graphql-http"),
 }
 EXPECTED_KNOWN_GAPS: set[tuple[str, str]] = set()
 

@@ -122,7 +122,8 @@ export function EgoGraph({ graph, openApi, go, embedded = false, height: vpHeigh
   const [playing, setPlaying] = useState(true);
   const [dragging, setDragging] = useState(false);
   const animate = playing && !reduced && !dragging && graph.nodes.length <= 250 && graph.edges.length <= 80;
-  const [showHelpers, setShowHelpers] = useState(() => graph.nodes.filter(n => n.kind === "Symbol").length <= 40);
+  const helpersByDefault = !!graph.page || graph.nodes.filter(n => n.kind === "Symbol").length <= 40;
+  const [showHelpers, setShowHelpers] = useState(helpersByDefault);
   const uid = useId().replace(/[^a-zA-Z0-9]/g, "");
   const centerId = graph.endpoint?.id ?? "";
   const [selectedId, setSelectedId] = useState<string | null>(null);
@@ -156,8 +157,8 @@ export function EgoGraph({ graph, openApi, go, embedded = false, height: vpHeigh
   /* Selection never survives a recentre. */
   useEffect(() => {
     setSelectedId(null);
-    setShowHelpers(graph.nodes.filter(n => n.kind === "Symbol").length <= 40);
-  }, [centerId, graph]);
+    setShowHelpers(helpersByDefault);
+  }, [centerId, graph, helpersByDefault]);
   useEffect(() => {
     if (!selectedId) return;
     const h = (e: KeyboardEvent) => { if (e.key === "Escape") setSelectedId(null); };
@@ -329,7 +330,7 @@ export function EgoGraph({ graph, openApi, go, embedded = false, height: vpHeigh
               onClick={() => { interacted.current = false; fit(); }}>
               <Maximize size={13} aria-hidden /></button>
           </span>
-          {graph.truncated && <span className="chip tone-risk">Partial graph · {graph.total_symbols ?? "?"} symbols · {graph.total_callers ?? "?"} callers</span>}
+          {graph.truncated && <span className="chip tone-risk">{graph.page ? "Paged" : "Partial"} graph · {graph.total_symbols ?? "?"} symbols · {graph.total_callers ?? "?"} callers</span>}
           <button className="btn sm ghost" aria-pressed={showHelpers} onClick={() => setShowHelpers(v => !v)}>{showHelpers ? "Hide" : "Show"} internal helpers</button>
           <FlowToggle animate={animate} setAnimate={setPlaying} reduced={reduced} />
         </div>

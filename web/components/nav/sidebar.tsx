@@ -6,7 +6,7 @@
    theme popover. Classes are Arc's, unchanged. */
 import React, { useEffect, useRef, useState } from "react";
 import {
-  Bot, Boxes, ChevronRight, ChevronsUpDown, FolderGit2, GitPullRequest,
+  ArrowUpRight, Bot, Boxes, ChevronRight, ChevronsUpDown, FolderGit2, GitPullRequest,
   Keyboard, Monitor, Moon, Palette, Plus, RefreshCw, ScanSearch,
   Network, Sun, Waypoints,
 } from "lucide-react";
@@ -60,7 +60,7 @@ export function Sidebar({ services, apis, repos, route, go, connected, collapsed
   const i16 = { size: 16, strokeWidth: 1.8 } as const;
   const deprecated = apis.filter((a) => a.props.deprecated === "true").length;
   const openService = route.kind === "service" ? route.id
-    : route.kind === "apis" ? (route.service ?? null) : null;
+    : route.kind === "apis" || route.kind === "consumed" ? (route.service ?? null) : null;
   /* Services auto-expand when opened — a folded service stays folded
      until its chevron is clicked again (Arc's project rule). */
   const [folded, setFolded] = useState<ReadonlySet<string>>(new Set());
@@ -118,6 +118,8 @@ export function Sidebar({ services, apis, repos, route, go, connected, collapsed
           pill={!!deprecated}
           on={route.kind === "apis" || route.kind === "api"}
           onClick={() => go({ kind: "apis" })} />
+        <Item collapsed={collapsed} icon={<ArrowUpRight {...i16} />} label="APIs consumed"
+          on={route.kind === "consumed"} onClick={() => go({ kind: "consumed" })} />
         <div className="sgroup-h">SERVICES</div>
         <div className="side-projects" role="group" aria-label="Services"
           style={{ maxHeight: "min(34vh, 320px)", overflowY: "auto", overscrollBehavior: "contain", scrollbarWidth: "thin", margin: "0 -2px", padding: "0 2px" }}>
@@ -159,6 +161,10 @@ export function Sidebar({ services, apis, repos, route, go, connected, collapsed
                     <button className="sitem" tabIndex={expanded ? 0 : -1} style={{ fontSize: 13 }}
                       onClick={() => go({ kind: "apis", service: s.service_id, repo: s.repo_id })}>
                       <span className="ic"><Plus size={14} /></span><span className="lbl">All {svcApis.length} APIs</span>
+                    </button>
+                    <button className="sitem" tabIndex={expanded ? 0 : -1}
+                      onClick={() => go({ kind: "consumed", service: s.service_id, repo: s.repo_id })}>
+                      <span className="ic"><ArrowUpRight size={14} /></span><span className="lbl">APIs consumed</span>
                     </button>
                   </div>
                 </div>

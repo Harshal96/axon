@@ -9,7 +9,7 @@ import re
 import threading
 import time
 import uuid
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Sequence
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Protocol, TypeVar
 
@@ -17,6 +17,7 @@ from pydantic import ValidationError
 
 from axon.v1.graph import GraphSnapshot
 from axon.v1.graph_delta import GraphDelta, edge_key
+from axon.v1.index_plugins import IndexPlugin, enrich_publication, native_inputs
 from axon.v1.link_publication import (
     active_node_predicate,
     active_relationship_predicate,
@@ -89,7 +90,12 @@ class GraphStore(Protocol):
 
 
 class MemoryStore:
-    def __init__(self, snap: GraphSnapshot | None = None) -> None:
+    def __init__(
+        self, snap: GraphSnapshot | None = None, *, index_plugins: Sequence[IndexPlugin] = ()
+    ) -> None:
+        self._index_plugins = tuple(index_plugins)
+        if len({p.name for p in self._index_plugins}) != len(self._index_plugins):
+            raise ValueError("Duplicate index plugin name")
         self.snap = snap or GraphSnapshot()
         self._write_lock = threading.Lock()
         self.last_save_s = 0.0
@@ -105,12 +111,14 @@ class MemoryStore:
         removed: frozenset[str] = frozenset(),
         validate: Callable[[GraphSnapshot], None] | None = None,
     ) -> GraphSnapshot:
-        from axon.v1.repository_links import reconcile_repositories
+        from axon.v1.repository_links import is_replacement_node, reconcile_repositories
 
+        current = native_inputs(self.snap, self._index_plugins)
+        replacement = native_inputs(replacement, self._index_plugins)
         for node_id, node in replacement.nodes.items():
-            previous = self.snap.nodes.get(node_id)
+            previous = current.nodes.get(node_id)
             if (
-                (node.repo_id in repos or node.kind == NodeKind.EXTERNAL_API)
+                is_replacement_node(node, repos)
                 and previous is not None
                 and previous.repo_id
                 and previous.repo_id not in repos
@@ -118,11 +126,12 @@ class MemoryStore:
             ):
                 raise ValueError(f"node {node_id!r} is owned by another repository")
         candidate = reconcile_repositories(
-            self.snap, replacement, replace_repo_ids=repos, remove_repo_ids=removed
+            current, replacement, replace_repo_ids=repos, remove_repo_ids=removed
         )
         for repo in repos:
             candidate.link_inputs[repo].source_generation = uuid.uuid4().hex
         candidate.publication_id = uuid.uuid4().hex
+        candidate = enrich_publication(candidate, self._index_plugins)
         if validate is not None:
             validate(candidate)
         self.snap = candidate

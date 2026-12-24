@@ -8,7 +8,6 @@ from axon.v1.graph import GraphSnapshot
 from axon.v1.graph_delta import lost_cross_repo_links
 from axon.v1.incremental import SourcePathConflict, check_source_identity
 from axon.v1.indexer import index_repo
-from axon.v1.jobs import JOBS
 from axon.v1.models import NodeKind
 from axon.v1.revision import checkout_commit, checkout_dirty
 from axon.v1.servicemap import load_service_map, service_map_fingerprint
@@ -16,7 +15,7 @@ from axon.v1.store import GraphStore, Neo4jStore
 
 
 def publish_batch(
-    store: GraphStore, paths: list[str]
+    store: GraphStore, paths: list[str], *, local: bool = False
 ) -> tuple[GraphSnapshot, list[str], list[dict[str, str | int]]]:
     roots: dict[str, Path] = {}
     for path in paths:
@@ -55,8 +54,12 @@ def publish_batch(
             check_checkouts()
 
     with ExitStack() as locks:
-        for repo in sorted(roots):
-            locks.enter_context(JOBS.index_lock(str(roots[repo]), repo))
+        if not local:
+            # A fresh CLI snapshot has no shared jobs or server dependency.
+            from axon.v1.jobs import JOBS
+
+            for repo in sorted(roots):
+                locks.enter_context(JOBS.index_lock(str(roots[repo]), repo))
         for repo, root in roots.items():
             check_source_identity(store.load(), repo, root)
             observations[repo] = observe(root)

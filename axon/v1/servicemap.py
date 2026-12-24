@@ -130,7 +130,7 @@ class ServiceDecl(BaseModel):
 class IndexOptions(BaseModel):
     model_config = ConfigDict(extra="allow")
 
-    include_unowned: bool = True  # parse files outside every service/shared root
+    include_unowned: bool = True  # parse files outside all declared roots
     exclude_tests: bool = True  # test code never becomes graph nodes by default
     path_suffix_fallback: bool = False  # opt-in unknown gateway prefix matching
 
@@ -152,6 +152,7 @@ class ServiceMap(BaseModel):
     repo: str = ""  # stable repo id; defaults to directory name
     services: list[ServiceDecl] = Field(default_factory=list)
     shared: list[str] = Field(default_factory=list)  # library roots/globs
+    standalone: list[str] = Field(default_factory=list)  # scripts and tools without a service
     ignore: list[str] = Field(default_factory=list)
     links: list[ManualLink] = Field(default_factory=list)
     generated: list[str] = Field(default_factory=list)
@@ -482,6 +483,7 @@ def owner_match(sm: ServiceMap, rel_path: str) -> tuple[str, str, str]:
         for client in svc.clients:
             consider(client.paths, "client", svc.id)
     consider(sm.shared, "shared", "")
+    consider(sm.standalone, "standalone", "")
     if best is None:
         return ("unowned", "", "")
     return (best[1], best[2], best[3])

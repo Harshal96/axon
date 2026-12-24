@@ -2,21 +2,25 @@
 
 from __future__ import annotations
 
+import copy
 import functools
 import inspect
 import json
 import re
 from collections.abc import Callable
+from pathlib import Path, PurePosixPath
 from typing import Any
 
 import typer
 
-from axon.v1.configedit import ConfigEditor, EditError, EditPlan
+from axon.v1.configedit import ConfigEditor, EditError, EditOp, EditPlan
 from axon.v1.maintenance import move_client, remove_client, remove_service, rename_entity
+from axon.v1.servicemap import _service_map_data
 
 service_app = typer.Typer(help="Maintain service ownership")
 client_app = typer.Typer(help="Maintain generated/SDK client declarations")
-_groups = {"service": service_app, "client": client_app}
+roots_app = typer.Typer(help="Maintain shared library and standalone script roots")
+_groups = {"service": service_app, "client": client_app, "roots": roots_app}
 
 
 def mutation(group: typer.Typer, name: str) -> Callable[..., Any]:
@@ -97,6 +101,85 @@ def _http_api_reference(api: str) -> str:
     if len(api.strip().split(maxsplit=1)) != 2:
         raise EditError("Manual API corrections require an HTTP reference such as 'GET /items'")
     return api
+
+
+def _roots_document(editor: ConfigEditor, path: Path) -> dict[str, Any] | None:
+    # Glob overlays are limited to their owning service. Only an explicit
+    # global override can contribute repository-wide root declarations.
+    document = editor.documents[str(path)]
+    overrides = document.get("overrides", [])
+    if isinstance(overrides, str):
+        overrides = [overrides]
+    if isinstance(overrides, list):
+        for pattern in reversed(overrides):
+            if not any(c in pattern for c in "*?["):
+                candidate = _roots_document(editor, (path.parent / pattern).resolve())
+                if candidate is not None:
+                    return candidate
+    if editor.generated(path):
+        return None
+    return overrides if isinstance(overrides, dict) else document
+
+
+@mutation(roots_app, "add")
+def roots_add(
+    editor: ConfigEditor,
+    shared: list[str] = typer.Option([], "--shared", help="Shared library root. Repeatable."),
+    standalone: list[str] = typer.Option(
+        [], "--standalone", help="Independent script or tool root. Repeatable."
+    ),
+) -> EditPlan:
+    """Add repository-relative files, directories or globs without assigning a service."""
+    if not shared and not standalone:
+        raise EditError("provide --shared or --standalone")
+    claimed = {p.strip().rstrip("/") for s in editor.sm.services for p in s.roots}
+    claimed.update(
+        p.strip().rstrip("/") for s in editor.sm.services for c in s.clients for p in c.paths
+    )
+    existing = {"shared": editor.sm.shared, "standalone": editor.sm.standalone}
+    claimed.update(p.strip().rstrip("/") for roots in existing.values() for p in roots)
+    additions: dict[str, list[str]] = {}
+    for kind, roots in (("shared", shared), ("standalone", standalone)):
+        known = {p.strip().rstrip("/") for p in existing[kind]}
+        for value in roots:
+            value = value.strip()
+            path = PurePosixPath(value)
+            if (
+                not value
+                or re.match(r"^(?:[A-Za-z]:|/)", value)
+                or ".." in path.parts
+                or "\\" in value
+            ):
+                raise EditError(f"expected a repository-relative root, got {value!r}")
+            root = str(path)
+            if root in known:
+                continue
+            if root in claimed:
+                raise EditError(f"root already has a different owner: {root}")
+            additions.setdefault(kind, []).append(root)
+            known.add(root)
+            claimed.add(root)
+    if not additions:
+        return editor.plan()
+    config = editor.root / ("axon.yaml" if (editor.root / "axon.yaml").exists() else "axon.yml")
+    document = _roots_document(editor, config.resolve())
+    if document is None:
+        raise EditError("roots require an editable root or global override", 3)
+    for kind, added in additions.items():
+        # Preserve inherited entries without copying them into the override.
+        # Copy first so YAML aliases in unrelated fields are not modified.
+        target = copy.deepcopy(document.get(kind, {"+append": []} if existing[kind] else []))
+        document[kind] = target
+        if isinstance(target, dict):
+            target = target["+append"]
+        target.extend(added)
+    editor.ops.append(EditOp("add", "roots", additions))
+    plan = editor.plan()
+    proposed, _ = _service_map_data(editor.root, contents=plan.after)
+    for kind, roots in existing.items():
+        if proposed.get(kind, []) != [*roots, *additions.get(kind, [])]:
+            raise EditError(f"could not safely append to {kind} roots", 3)
+    return plan
 
 
 @mutation(service_app, "add")

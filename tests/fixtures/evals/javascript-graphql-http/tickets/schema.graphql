@@ -1,0 +1,7 @@
+type Query {
+  queueLength: Int!
+}
+
+type Mutation {
+  takeNext: Boolean!
+}

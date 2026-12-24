@@ -1,4 +1,6 @@
-import type { Route, WorkspaceCall, WorkspaceGraph, WorkspaceNode } from "./types.ts";
+import type { Route, WorkspaceAsyncFlow, WorkspaceCall, WorkspaceGraph, WorkspaceNode } from "./types.ts";
+import { schemaMismatch } from "./consumed.ts";
+import { serviceOwner } from "./utils.ts";
 
 export type WorkspaceRoute = Extract<Route, { kind: "workspace" }>;
 
@@ -31,11 +33,13 @@ export function callExplanation(call: WorkspaceCall, target: WorkspaceNode): str
   if (call.pinned_legacy) return "Historical link. Reindex the caller to check this match.";
   const rule = call.rule;
   if (target.kind === "unresolved") {
+    if (rule.startsWith("unresolved:graphql-") && schemaMismatch({ reason: rule.slice("unresolved:graphql-".length) }))
+      return "The operation does not match the indexed GraphQL schema.";
     if (rule.includes("ambiguous")) return "Several destinations match this call.";
     if (rule.includes("dynamic")) return "Part of this call is computed at runtime.";
     return "The index could not confirm a destination for this call.";
   }
-  if (target.kind === "external") return "The caller uses an external SDK.";
+  if (target.kind === "external") return "The call points to an external provider.";
   if (rule.startsWith("base-url:")) return "The configured base URL and route match this API.";
   if (rule.startsWith("client:")) return "A configured client links this call to the service.";
   if (rule.startsWith("manual:")) return "A manual mapping declares this call.";
@@ -43,7 +47,7 @@ export function callExplanation(call: WorkspaceCall, target: WorkspaceNode): str
   if (rule.startsWith("match:method+path")) return "The HTTP method and route template match.";
   if (rule.startsWith("match:literal-param")) return "A path segment fits a route parameter.";
   if (rule.startsWith("match:operationId")) return "The client method matches an API operation ID.";
-  if (rule === "graphql:apollo-field") return "The GraphQL operation selects this root field.";
+  if (/^graphql:(apollo|axios|fetch)-field$/.test(rule)) return "The GraphQL operation selects this root field.";
   return "";
 }
 
@@ -51,8 +55,10 @@ export function selectWorkspaceLink(route: WorkspaceRoute, from?: string, to?: s
   // Upstream expansion can show edges outside the original search. Preserve
   // the trace in browser history, but don't hide the newly selected edge.
   const q = route.upstream && (from || to) ? undefined : route.q;
-  return { kind: "workspace", group: route.group, q, from, to };
+  return { kind: "workspace", group: route.group, flow: route.flow, q, from, to };
 }
+
+type Owner = Pick<WorkspaceNode, "repo_id" | "service_id">;
 
 /** Aggregate call sites for display only. Reachability always joins exact API IDs. */
 export function workspaceMap(data: WorkspaceGraph, route: WorkspaceRoute) {
@@ -63,12 +69,13 @@ export function workspaceMap(data: WorkspaceGraph, route: WorkspaceRoute) {
   const serviceView = route.group === "service";
   const query = route.q?.trim().toLowerCase() || "";
   const matches = (...values: string[]) => !query || values.some(s => s.toLowerCase().includes(query));
-  const matchesScope = (n: WorkspaceNode | WorkspaceCall) => {
+  const matchesScope = (n: Owner) => {
     if (!query) return true;
-    const qualified = `${n.repo_id}::${n.service_id}`;
+    if (!n.repo_id) return false;
+    const qualified = serviceOwner(n.repo_id, n.service_id);
     return matches(qualified, nodes.get(`service::${qualified}`)?.label || "");
   };
-  const owner = (n: WorkspaceNode | WorkspaceCall) => {
+  const owner = (n: Owner) => {
     const repo = n.repo_id, service = serviceView ? n.service_id : "";
     const kind = !repo || (serviceView && !service) ? "unowned" : service ? "service" : "repo";
     const id = service ? `service::${repo}::${service}` : `${kind}::${repo}`;
@@ -90,11 +97,16 @@ export function workspaceMap(data: WorkspaceGraph, route: WorkspaceRoute) {
   };
 
   const visible = new Set<Group>();
+  const asyncMode = route.flow === "async";
+  // Service grouping still needs a row for a standalone project. Avoid
+  // creating an extra empty row for every project with assigned services.
+  const serviceRepos = new Set(data.nodes.filter(n => n.service_id).map(n => n.repo_id));
   for (const n of data.nodes) {
-    if (n.kind === "external" || n.kind === "unresolved" || (serviceView && n.kind === "repo")) continue;
+    if (n.kind === "external" || n.kind === "unresolved"
+      || (serviceView && n.kind === "repo" && serviceRepos.has(n.repo_id))) continue;
     const group = owner(n);
     if (n.kind === "api") group.apis++;
-    if (matches(group.label, n.label) || matchesScope(n)) visible.add(group);
+    if (!asyncMode && (matches(group.label, n.label) || matchesScope(n))) visible.add(group);
   }
 
   const incoming = new Map<string, WorkspaceCall[]>();
@@ -107,7 +119,7 @@ export function workspaceMap(data: WorkspaceGraph, route: WorkspaceRoute) {
     if (!depth && route.upstream && to.id !== route.to) return;
 
     let sources = call.source_ids.flatMap(id => nodes.get(id) ?? []);
-    const full = depth || matches(to.label, target.label, call.caller, call.file, call.rule)
+    const full = depth || matches(to.label, target.label, call.caller, call.file, call.rule, call.plugin || "")
       || matchesScope(target) || matchesScope(call);
     if (!full) {
       sources = sources.filter(n => matches(n.label) || matchesScope(n));
@@ -116,7 +128,7 @@ export function workspaceMap(data: WorkspaceGraph, route: WorkspaceRoute) {
     seen.add(call);
     sites.push({ call, target, sources, depth });
   };
-  for (const call of data.calls) {
+  for (const call of asyncMode ? [] : data.calls) {
     if (route.upstream) {
       const rows = incoming.get(call.target_id) || [];
       rows.push(call);
@@ -124,7 +136,7 @@ export function workspaceMap(data: WorkspaceGraph, route: WorkspaceRoute) {
     }
     include(call);
   }
-  if (route.upstream) {
+  if (!asyncMode && route.upstream) {
     visible.clear();
     const selected = route.to && groups.get(route.to);
     if (selected) visible.add(selected);
@@ -141,15 +153,9 @@ export function workspaceMap(data: WorkspaceGraph, route: WorkspaceRoute) {
   }
 
   const connections = new Map<string, Connection>();
-  const evidence: Site[] = [];
-  for (const site of sites) {
-    const { sources, call, target } = site;
-    const to = destination(target);
+  const connect = (callers: Set<Group>, to: Group) => {
     visible.add(to);
     to.incoming++;
-    // A site may belong to multiple APIs (even in different services).
-    // Count it once per directed group pair, and once in the evidence list.
-    const callers = sources.length ? new Set(sources.map(owner)) : new Set([owner(call)]);
     for (const from of callers) {
       visible.add(from);
       from.outgoing++;
@@ -159,16 +165,34 @@ export function workspaceMap(data: WorkspaceGraph, route: WorkspaceRoute) {
       connections.set(key, edge);
     }
     const from = route.from ? groups.get(route.from) : undefined;
-    if (route.upstream || ((!route.to || to.id === route.to) && (!route.from || (from && callers.has(from))))) {
+    return (!route.to || to.id === route.to) && (!route.from || (from && callers.has(from)));
+  };
+  const evidence: Site[] = [];
+  for (const site of sites) {
+    const { sources, call, target } = site;
+    // A site may belong to multiple APIs (even in different services).
+    // Count it once per directed group pair, and once in the evidence list.
+    const callers = sources.length ? new Set(sources.map(owner)) : new Set([owner(call)]);
+    if (connect(callers, destination(target)) || route.upstream) {
       evidence.push(!route.upstream && route.from
         ? { ...site, sources: sources.filter(n => owner(n).id === route.from) } : site);
     }
+  }
+  // Async flows join symbols. They never create API calls or upstream reachability.
+  const flowEvidence: WorkspaceAsyncFlow[] = [];
+  for (const flow of asyncMode ? data.async_flows ?? [] : []) {
+    const source = { repo_id: flow.source_repo, service_id: flow.source_service };
+    const target = { repo_id: flow.target_repo, service_id: flow.target_service };
+    if (!matchesScope(source) && !matchesScope(target) &&
+      !matches(flow.kind, flow.channel, flow.rule, flow.plugin, flow.file, flow.target_file,
+        flow.source_id, flow.target_id)) continue;
+    if (connect(new Set([owner(source)]), owner(target))) flowEvidence.push(flow);
   }
   const internal = [...visible].filter(g => g.kind !== "external" && g.kind !== "unresolved")
     .sort((a, b) => a.label.localeCompare(b.label));
   const outside = [...visible].filter(g => g.kind === "external" || g.kind === "unresolved")
     .sort((a, b) => a.label.localeCompare(b.label));
-  return { left: internal, right: [...internal, ...outside], groups, edges: [...connections.values()], evidence };
+  return { left: internal, right: [...internal, ...outside], groups, edges: [...connections.values()], evidence, flowEvidence };
 }
 
 export type WorkspaceMap = ReturnType<typeof workspaceMap>;

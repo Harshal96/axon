@@ -17,6 +17,7 @@ import { parseRoute, resolveRoute, routeUrl } from "@base/routing";
 import * as api from "@client";
 import { ServicesPage } from "./pages/ServicesPage";
 import { ServicePage } from "./pages/ServicePage";
+import { ConsumedPage } from "./pages/ConsumedPage";
 import { ApisPage } from "./pages/ApisPage";
 import { ApiPage } from "./pages/ApiPage";
 import { WorkspacePage } from "./pages/WorkspacePage";
@@ -26,7 +27,7 @@ import { ImpactPage, OnboardPage } from "./pages/ToolsPages";
 
 export function App(): React.ReactElement {
   const [connected, setConnected] = useState(false);
-  const [collapsed, setCollapsed] = useState(false);
+  const [collapsed, setCollapsed] = useState(() => window.matchMedia("(max-width: 680px)").matches);
   const [palette, setPalette] = useState(false);
   const [theme, setTheme] = useStoredState<Theme>(THEME_STORAGE_KEY, "dark");
   const [hueRaw, setHueRaw] = useStoredState(THEME_HUE_STORAGE_KEY, String(DEFAULT_HUE));
@@ -107,6 +108,7 @@ export function App(): React.ReactElement {
         { icon: palIcons.project, name: "Go to Workspace graph", run: () => go({ kind: "workspace" }) },
         { icon: palIcons.project, name: "Go to Services", kbd: "G S", run: () => go({ kind: "services" }) },
         { icon: palIcons.project, name: "Go to API catalog", kbd: "G C", run: () => go({ kind: "apis" }) },
+        { icon: palIcons.project, name: "Go to APIs consumed", run: () => go({ kind: "consumed" }) },
         { icon: palIcons.search, name: "Go to Function → APIs", run: () => go({ kind: "function" }) },
         { icon: palIcons.project, name: "Go to PR impact", run: () => go({ kind: "impact" }) },
         { icon: palIcons.ws, name: "Go to Onboard repo", run: () => go({ kind: "onboard" }) },
@@ -128,7 +130,12 @@ export function App(): React.ReactElement {
   } else if (route.kind === "apis") {
     crumb = route.service ? [ws, "APIs", route.service] : [ws, "API catalog"];
     body = <ApisPage key={route.repo ?? "all"} repo={route.repo ?? ""} service={route.service ?? ""} services={scopedServices}
+      goConsumed={() => go({ kind: "consumed", service: route.service })}
       openApi={openApi} goService={(id, repo) => go({ kind: "service", id, repo })} />;
+  } else if (route.kind === "consumed") {
+    crumb = [ws, "APIs consumed", ...(route.service ? [route.service] : [])];
+    body = <ConsumedPage key={JSON.stringify([route.repo, route.service, tick])}
+      route={route} services={scopedServices} go={go} openApi={openApi} />;
   } else if (route.kind === "api") {
     const ep = apis.find((a) => a.id === route.id);
     crumb = [ws, "APIs", ep ? nodeLabel(ep) : "API"];

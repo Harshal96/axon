@@ -12,6 +12,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from axon.v1.graph import GraphSnapshot
 from axon.v1.linker import base_reference, url_path
 from axon.v1.models import (
+    AsyncFlow,
     Confidence,
     GraphEdge,
     GraphNode,
@@ -47,6 +48,7 @@ class WorkspaceNode(BaseModel):
 
 
 class WorkspaceCall(BaseModel):
+    plugin: str = ""
     source_ids: list[str]
     target_id: str
     caller_id: str
@@ -71,12 +73,21 @@ class WorkspaceQuery(BaseModel):
     transitive: bool = False
 
 
+class WorkspaceFlow(AsyncFlow):
+    source_repo: str
+    source_service: str
+    target_repo: str
+    target_service: str
+
+
 class WorkspaceGraph(BaseModel):
     format_version: Literal[1] = 1
     publication_id: str
     query: WorkspaceQuery
     nodes: list[WorkspaceNode]
     calls: list[WorkspaceCall]
+    index_plugins: list[str] = Field(default_factory=list)
+    async_flows: list[WorkspaceFlow] = Field(default_factory=list)
     limitations: list[str]
 
 
@@ -130,7 +141,8 @@ def _external_node(target: GraphNode, edge: GraphEdge) -> WorkspaceNode:
     # External IDs may contain userinfo, query strings or encoded GraphQL URIs.
     # Keep distinct intended scopes without turning a hint into an indexed owner.
     repo, service = call_target_scope(edge, target)
-    key = json.dumps([target.id, repo, service]).encode()
+    provider = edge.props.get("external_provider", "")
+    key = json.dumps([target.id, repo, service] + ([provider] if provider else [])).encode()
     identity = "external::" + hashlib.sha256(key).hexdigest()
     if target.props.get("kind") == "sdk":
         provider = target.props.get("provider", "")
@@ -140,6 +152,8 @@ def _external_node(target: GraphNode, edge: GraphEdge) -> WorkspaceNode:
             provider=provider,
             label=f"{provider} {target.name}".strip(),
         )
+    if provider:
+        return WorkspaceNode(id=identity, kind="external", provider=provider, label=provider)
     if is_graphql(target):
         label = "GraphQL " + (edge.props.get("operation_name") or "unknown")
     else:
@@ -244,6 +258,7 @@ def workspace_graph(snap: GraphSnapshot, query: WorkspaceQuery) -> WorkspaceGrap
                 target_id = placeholder.id
             calls.append(
                 WorkspaceCall(
+                    plugin=edge.props.get("index_plugin", ""),
                     source_ids=source_ids,
                     target_id=target_id,
                     caller_id=caller.id,
@@ -259,6 +274,28 @@ def workspace_graph(snap: GraphSnapshot, query: WorkspaceQuery) -> WorkspaceGrap
                 )
             )
 
+    flows = []
+    # A handoff connects two symbols. It cannot establish an API caller
+    # or extend the synchronous transitive closure.
+    for flow in snap.async_flows:
+        source, dest_node = snap.nodes[flow.source_id], snap.nodes[flow.target_id]
+        if (
+            query.endpoint_id
+            or (query.target_repo and query.target_repo != dest_node.repo_id)
+            or (query.target_service and query.target_service != dest_node.service_id)
+        ):
+            continue
+        add_owner(source)
+        add_owner(dest_node)
+        flows.append(
+            WorkspaceFlow(
+                **flow.model_dump(),
+                source_repo=source.repo_id,
+                source_service=source.service_id,
+                target_repo=dest_node.repo_id,
+                target_service=dest_node.service_id,
+            )
+        )
     for node_id in list(owned):
         if node_id in snap.nodes:
             add_owner(snap.nodes[node_id])
@@ -285,5 +322,7 @@ def workspace_graph(snap: GraphSnapshot, query: WorkspaceQuery) -> WorkspaceGrap
         query=query,
         nodes=nodes,
         calls=calls,
+        index_plugins=snap.index_plugins,
+        async_flows=flows,
         limitations=limitations,
     )
