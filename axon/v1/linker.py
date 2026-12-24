@@ -12,8 +12,18 @@ from collections import defaultdict
 
 from axon.v1.facts import HttpFact, normalize_path, path_signature, route_specificity
 from axon.v1.graph import GraphSnapshot
-from axon.v1.models import Confidence, EdgeKind, GraphEdge, GraphNode, NodeKind, endpoint_node_id
+from axon.v1.models import (
+    Confidence,
+    EdgeKind,
+    GraphEdge,
+    GraphNode,
+    NodeKind,
+    endpoint_node_id,
+    is_graphql,
+)
 from axon.v1.servicemap import ServiceMap
+
+_HTTP_ORIGIN = re.compile(r"^(?:https?:)?//([^/?#]+)", re.IGNORECASE)
 
 
 def _operation_base(name: str) -> str:
@@ -37,17 +47,17 @@ def _variants(name: str) -> set[str]:
 
 def url_path(url: str) -> str:
     u = (url or "").strip()
-    u = re.sub(r"^https?://[^/]+", "", u)
+    u, origin_count = _HTTP_ORIGIN.subn("", u, count=1)
     u = re.sub(r"^\{[^}]*\}", "", u)  # {base_url}/v1/...
     u = re.sub(r"\{(?:env|setting|attr|var|call):[^}]*\}", "{var}", u)
     u = u.split("?")[0].split("#")[0]
     u = re.sub(r"/+", "/", u)
-    return normalize_path(u) if u else ""
+    return normalize_path(u) if u or origin_count else ""
 
 
 class EndpointIndex:
     def __init__(self, snap: GraphSnapshot) -> None:
-        self.endpoints = snap.by_kind(NodeKind.API_ENDPOINT)
+        self.endpoints = [ep for ep in snap.by_kind(NodeKind.API_ENDPOINT) if not is_graphql(ep)]
         self.by_sig: dict[tuple[str, str], list[GraphNode]] = {}
         self.by_op: dict[str, list[GraphNode]] = {}
         self.by_suffix: dict[tuple[str, str], list[GraphNode]] = {}
@@ -206,6 +216,8 @@ def operation_candidates(
     fact: HttpFact, index: EndpointIndex, sm: ServiceMap | None = None, repo_id: str = ""
 ) -> list[GraphNode]:
     """Global operation matching requires a distinctive operation name."""
+    if fact.via == "axios":
+        return []
     if sm is not None:
         for service in sm.services:
             for client in service.clients:
@@ -233,6 +245,24 @@ def operation_candidates(
     if len(tokens) < 2:
         return []
     return index.by_operation(fact.call_name)
+
+
+def dynamic_method(fact: HttpFact) -> bool:
+    """These parsers distinguish a computed verb from a library default."""
+    return not fact.method and fact.via in {"axios", "net-http", "resttemplate"}
+
+
+def declared_base_targets(sm: ServiceMap, repo_id: str, url: str, ref: str) -> set[tuple[str, str]]:
+    scopes: set[tuple[str, str]] = set()
+    for svc in sm.services:
+        if any(_base_matches(base, url, ref) for base in svc.base_urls):
+            scopes.add((repo_id, svc.id))
+        for client in svc.clients:
+            if client.target_service and any(
+                _base_matches(base, url, ref) for base in client.base_urls
+            ):
+                scopes.add((client.target_repo or repo_id, client.target_service))
+    return scopes
 
 
 def resolve_http(
@@ -276,7 +306,9 @@ def resolve_http(
                     f"manual:{source}#{link.id}" if link.id else f"manual:{source}",
                 )
     # Rung 1: declared client target service + operation name.
-    if sm is not None and fact.call_name:
+    if dynamic_method(fact):
+        return None
+    if sm is not None and fact.call_name and fact.via != "axios":
         for svc in sm.services:
             for client in svc.clients:
                 package_match = any(
@@ -314,16 +346,7 @@ def resolve_http(
     ref = base_reference(fact.url)
     fact.base_ref = fact.base_ref or ref
     if sm is not None and ref:
-        scopes: set[tuple[str, str]] = set()
-        for svc in sm.services:
-            if any(_base_matches(base, fact.url, ref) for base in svc.base_urls):
-                scopes.add((repo_id, svc.id))
-            for client in svc.clients:
-                if (
-                    any(_base_matches(base, fact.url, ref) for base in client.base_urls)
-                    and client.target_service
-                ):
-                    scopes.add((client.target_repo or repo_id, client.target_service))
+        scopes = declared_base_targets(sm, repo_id, fact.url, ref)
         if scopes:
             hits = [
                 ep
@@ -346,6 +369,10 @@ def resolve_http(
                     ep, fact.bound = literal[0]
                     return ep.id, Confidence.AMBIGUOUS, "match:literal-param"
             return None
+    if fact.via == "axios" and _HTTP_ORIGIN.match(fact.url):
+        # A concrete Axios origin identifies the destination. A coincident local
+        # path cannot establish that a service owns that origin.
+        return None
     # Rung 1.6: a symbolic base without declared scope may use unique path
     # evidence. Keep it ambiguous until the caller-wide agreement pass.
     if ref.startswith(("env:", "setting:", "attr:")):
@@ -420,6 +447,7 @@ def reconcile_path_fallbacks(
             target = snap.nodes[edge.to_id]
             if (
                 target.kind == NodeKind.API_ENDPOINT
+                and not is_graphql(target)
                 and not edge.evidence.rule.startswith("path-fallback:suffix")
                 and not edge.evidence.rule.endswith("(many-binding)")
             ):
@@ -440,6 +468,8 @@ def reconcile_path_fallbacks(
         for edge in edges:
             if scope(edge) != key or edge.evidence.rule.endswith("(many-binding)"):
                 continue
+            if is_graphql(snap.nodes[edge.to_id]):
+                continue
             if (
                 edge.evidence.rule == "match:literal-param"
                 and (snap.nodes[edge.to_id].repo_id, snap.nodes[edge.to_id].service_id)
@@ -459,6 +489,7 @@ def reconcile_path_fallbacks(
                 snap.nodes[cid]
                 for cid in candidate_ids
                 if cid in snap.nodes
+                and not is_graphql(snap.nodes[cid])
                 and (snap.nodes[cid].repo_id, snap.nodes[cid].service_id) == target_service
             ]
             if (
@@ -519,7 +550,7 @@ def base_reference(url: str) -> str:
     match = re.match(r"^\{((?:env|setting|attr):[^}]+)\}", url)
     if match:
         return match.group(1)
-    host = re.match(r"^https?://([^/]+)", url)
+    host = _HTTP_ORIGIN.match(url)
     return host.group(1) if host else ""
 
 
