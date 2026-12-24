@@ -12,7 +12,7 @@ import posixpath
 import re
 import threading
 import warnings
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from urllib.parse import urljoin
 
 from axon.v1.facts import (
@@ -57,6 +57,8 @@ def _normalize_escape_message(message: str) -> str:
     return message
 
 
+_MODULE = "<module>"
+_HTTP_MODULES = {"requests", "httpx"}
 HTTP_METHODS = {"get", "post", "put", "patch", "delete", "head", "options", "request"}
 CLIENT_ROOTS = {"httpx", "requests", "aiohttp", "urllib", "urllib3"}
 HTTP_CLIENT_CONSTRUCTORS = {"Client", "AsyncClient", "Session", "ClientSession", "PoolManager"}
@@ -136,7 +138,7 @@ class _RouteHandler:
 def _http_names(
     body: list[ast.stmt] | list[ast.expr], args: ast.arguments | None = None
 ) -> dict[str, str]:
-    """Classify only unambiguous verb imports and dictionary literals in one lexical scope."""
+    """Classify unambiguous HTTP imports and dictionary literals in one lexical scope."""
     names: dict[str, str] = {}
 
     def bind(name: str, source: str = "") -> None:
@@ -161,10 +163,12 @@ def _http_names(
                 if (
                     isinstance(item, ast.ImportFrom)
                     and not item.level
-                    and item.module in {"requests", "httpx"}
+                    and item.module in _HTTP_MODULES
                     and alias.name in HTTP_METHODS
                 ):
                     origin = f"{item.module}.{alias.name}"
+                elif isinstance(item, ast.Import) and alias.name in _HTTP_MODULES:
+                    origin = alias.name
                 bind(alias.asname or alias.name.partition(".")[0], origin)
         elif isinstance(item, (ast.Assign, ast.AnnAssign)) and isinstance(
             item.value, (ast.Dict, ast.DictComp)
@@ -1000,11 +1004,7 @@ class _Visitor(ast.NodeVisitor):
             if isinstance(url_node, ast.Name):
                 for variant in self.string_alternatives.get((caller, url_node.id), []):
                     if variant != http.url:
-                        self.facts.http_calls.append(
-                            HttpFact(
-                                caller, node.lineno, http.method, variant, http.via, http.call_name
-                            )
-                        )
+                        self.facts.http_calls.append(replace(http, url=variant))
             params = next((sym.params for sym in self.facts.symbols if sym.qualified == caller), [])
             if isinstance(url_node, ast.Name) and url_node.id in params and not http.url:
                 http.url_param = url_node.id
@@ -1320,7 +1320,17 @@ class _Visitor(ast.NodeVisitor):
 
     def _http_call(self, node: ast.Call, dotted: str, caller: str, direct_import: str) -> None:
         if not caller:
-            return
+            # At module scope a URL-shaped key or a method name alone is weak
+            # evidence. Require a visible, unshadowed verb or module import.
+            name, _, verb = dotted.partition(".")
+            origin = self._http_name(name)
+            if (
+                len(self.http_name_scopes) != 1
+                or origin != self.facts.import_map.get(name)
+                or not (origin in _HTTP_MODULES and verb in HTTP_METHODS or "." in direct_import)
+            ):
+                return
+            caller = _MODULE
         inline_base = None
         if isinstance(node.func, ast.Attribute) and isinstance(node.func.value, ast.Call):
             inline_base = self._http_client_base(node.func.value)
@@ -1334,7 +1344,7 @@ class _Visitor(ast.NodeVisitor):
         # SDK dependencies stay visible without pretending operation arguments are URLs.
         receiver = dotted.rsplit(".", 1)[0] if "." in dotted else ""
         root = self.facts.import_map.get(root, root)
-        if direct_import and direct_import != "dict":
+        if "." in direct_import:
             root, leaf = direct_import.split(".")
         if leaf == "get" and receiver and self._http_name(receiver) == "dict":
             return
@@ -1416,13 +1426,22 @@ class _Visitor(ast.NodeVisitor):
                     url,
                     root if root in CLIENT_ROOTS else "http-client",
                     dotted,
+                    column=node.col_offset + 1,
                 )
             )
             return
         # Instance clients: client.get/post(...), self.http.get(...)
         if leaf in HTTP_METHODS and len(parts) >= 2 and url.startswith(("http", "/")):
             self.facts.http_calls.append(
-                HttpFact(caller, node.lineno, leaf.upper(), url, "http-client", dotted)
+                HttpFact(
+                    caller,
+                    node.lineno,
+                    leaf.upper(),
+                    url,
+                    "http-client",
+                    dotted,
+                    column=node.col_offset + 1,
+                )
             )
             return
         # Package evidence is resolved at index time. Name-only guesses become
@@ -1579,6 +1598,8 @@ def parse_python(path: str, text: str) -> FileFacts:
             warnings.warn_explicit(w.message, w.category, w.filename, w.lineno)
     visitor = _Visitor(facts)
     visitor.visit(tree)
+    if any(h.caller == _MODULE for h in facts.http_calls):
+        facts.symbols.append(SymFact(_MODULE, _MODULE, "FUNCTION", 1, len(text.splitlines())))
     standard_actions = {
         "list": ("GET", ""),
         "create": ("POST", ""),

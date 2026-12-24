@@ -109,3 +109,15 @@ test("API view uses a single read and cleanly reports a removed endpoint", async
   assert.equal(visited[0].pathname, "/api/v1/api-view");
   assert.equal(visited[0].searchParams.get("endpoint_id"), endpointId);
 });
+
+test("expanded diagrams request bounded graph pages and always reload detail in the same request", async t => {
+  const { fetchView } = await import("../src/lib/live-client.ts");
+  const requests = [];
+  t.mock.method(globalThis, "fetch", async path => {
+    const url = new URL(path, "http://localhost");
+    requests.push([url.pathname, url.searchParams.get("graph_page")]);
+    return { ok: true, json: async () => ({ detail: {}, graph: {} }) };
+  });
+  for (const page of [0, 1, 2, 0]) await fetchView("endpoint::store::items::GET:/items", page);
+  assert.deepEqual(requests, [null, "1", "2", null].map(p => ["/api/v1/api-view", p]));
+});

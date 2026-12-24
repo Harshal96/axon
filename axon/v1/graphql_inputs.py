@@ -3,15 +3,21 @@
 import json
 from dataclasses import dataclass, field
 from typing import Any
+from urllib.parse import urlsplit
 
 from axon.v1.models import GraphEdge
 
 
-def graphql_dependency_paths(edge: GraphEdge, *, client_only: bool = False) -> set[str]:
+def graphql_dependency_paths(
+    edge: GraphEdge, *, client_only: bool = False, provider_only: bool = False
+) -> set[str]:
     """Repository-relative source inputs recorded when this edge was assembled."""
-    encoded = (
-        edge.props.get("graphql_client_dependencies") if client_only else None
-    ) or edge.props.get("graphql_dependencies")
+    if provider_only:
+        encoded = edge.props.get("graphql_provider_dependencies")
+    else:
+        encoded = (
+            edge.props.get("graphql_client_dependencies") if client_only else None
+        ) or edge.props.get("graphql_dependencies")
     if not encoded:
         return set()
     try:
@@ -62,3 +68,22 @@ class InvocationInput:
     dependencies: list[str] = field(default_factory=list)
     operation_name: str = ""
     cache_only: bool = False
+    via: str = "apollo-client"
+    conditional: bool = False
+    # Keep symbolic configuration references separate from concrete URLs.
+    # Indexing never reads runtime environment variables or credentials.
+    uri_ref: str = ""
+    origins: list[str] = field(default_factory=list)
+    evidence: list[str] = field(default_factory=list)
+
+    def __post_init__(self) -> None:
+        # Only origin and path participate in GraphQL routing. Query strings
+        # and credentials must not enter link inputs, external IDs or diagnostics.
+        try:
+            url = urlsplit(self.uri)
+            if url.username is not None or (url.netloc and not url.hostname) or url.port == 0:
+                self.uri = ""
+            else:
+                self.uri = self.uri.partition("?")[0].partition("#")[0]
+        except ValueError:
+            self.uri = ""

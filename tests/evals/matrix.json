@@ -56,6 +56,18 @@
     {
       "language": "typescript",
       "framework": "apollo"
+    },
+    {
+      "language": "python",
+      "framework": "strawberry"
+    },
+    {
+      "language": "typescript",
+      "framework": "apollo-react"
+    },
+    {
+      "language": "javascript",
+      "framework": "graphql-http"
     }
   ],
   "known_gaps": [],

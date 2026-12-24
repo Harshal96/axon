@@ -28,6 +28,15 @@ export const initials = (name: string): string =>
 
 export const plural = (n: number, noun: string): string => `${n} ${noun}${n === 1 ? "" : "s"}`;
 
+export function serviceOwner(repo: string, service: string) {
+  return [repo || "Unknown repository", service || "No service"].join("::");
+}
+
+/** Older snapshots may have no provenance field at all. */
+export function indexOrigin(plugin?: string) {
+  return plugin === undefined ? "" : plugin ? `Plugin · ${plugin}` : "Native";
+}
+
 /** Manual graph corrections show their version-controlled source. */
 export function evidenceLabel(rule?: string, props?: Record<string, string>, fallback = "unknown rule"): string {
   if (!rule?.startsWith("manual:")) return rule || fallback;

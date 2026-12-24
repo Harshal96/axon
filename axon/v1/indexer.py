@@ -35,6 +35,7 @@ from axon.v1.facts import (
 from axon.v1.factscache import cache_dir, cache_key, load_facts, store_facts
 from axon.v1.fingerprints import INDEXER_FINGERPRINT, PARSER_FINGERPRINTS
 from axon.v1.graph import GraphSnapshot
+from axon.v1.graphql_publication import GraphQLLinkInputs
 from axon.v1.indexstate import FileState
 from axon.v1.js_modules import IMPORT_CALL_RULE, resolve_module_calls
 from axon.v1.models import (
@@ -188,6 +189,7 @@ def _is_spec(path: str) -> bool:
 
 
 def collect_files(root: Path, sm: ServiceMap) -> list[str]:
+    from axon.v1.graphql_discovery import is_graphql_config
     from axon.v1.onboard import _git_files
 
     git_files = _git_files(root)
@@ -201,6 +203,7 @@ def collect_files(root: Path, sm: ServiceMap) -> list[str]:
                 and (
                     is_source_path(Path(rel))
                     or _is_spec(rel)
+                    or is_graphql_config(rel)
                     or Path(rel).name in {"swagger.cfg", "BUILD", "BUILD.bazel"}
                 )
             }
@@ -223,6 +226,7 @@ def collect_files(root: Path, sm: ServiceMap) -> list[str]:
             if (
                 is_source_path(Path(f))
                 or _is_spec(rel)
+                or is_graphql_config(rel)
                 or f in {"swagger.cfg", "BUILD", "BUILD.bazel"}
             ):
                 out.append(rel)
@@ -506,15 +510,13 @@ def index_repo(
     _report(progress, "specs", 0, 1)
     with _timed(timings, "specs_s"):
         _add_specs(snap, root, repo_id, sm, files)
-        from axon.v1.graphql_schema import build_schemas
-        from axon.v1.js_apollo import apollo_inputs
-
-        servers, graphql_calls = apollo_inputs(repo_id, all_facts, owners)
-        graphql_providers = build_schemas(snap, repo_id, sm, all_facts, servers)
+        graphql_inputs = _prepare_graphql(root, snap, sm, files, all_facts, owners)
     _report(progress, "routes", 0, 1)
     with _timed(timings, "routes_s"):
+        from axon.v1.fastapi_mounts import resolve_fastapi_mounts
         from axon.v1.java_constants import resolve_constants
 
+        resolve_fastapi_mounts(root, snap, repo_id, all_facts, owners)
         resolve_constants(all_facts)
         _add_routes(snap, repo_id, all_facts, owners)
         from axon.v1.manual_corrections import add_manual_routes, manual_sources
@@ -567,13 +569,7 @@ def index_repo(
         _add_clients(snap, repo_id, sm)
     _report(progress, "link_http", 0, 1)
     with _timed(timings, "link_http_s"):
-        graphql_links = None
-        if graphql_calls:
-            from axon.v1.graphql_calls import link_graphql_calls
-
-            graphql_links = GraphSnapshot()
-            link_graphql_calls(graphql_links, repo_id, sm, graphql_providers, graphql_calls)
-        _link_http(snap, repo_id, sm, all_facts, sources, graphql_links=graphql_links)
+        _link_http(snap, repo_id, sm, all_facts, sources, graphql_inputs=graphql_inputs)
     _report(progress, "dedupe", 0, 1)
     with _timed(timings, "dedupe_s"):
         snap.dedupe_edges()
@@ -2170,6 +2166,53 @@ def _add_clients(snap: GraphSnapshot, repo_id: str, sm: ServiceMap) -> None:
                     )
 
 
+def _prepare_graphql(
+    root: Path,
+    snap: GraphSnapshot,
+    sm: ServiceMap,
+    paths: list[str],
+    facts: list[FileFacts],
+    owners: dict[str, tuple[str, str]],
+) -> GraphQLLinkInputs | None:
+    """Resolve bindings inside the checkout. Resolve destinations at publication."""
+    from axon.v1.graphql_discovery import discover_graphql, discover_graphql_specs
+    from axon.v1.graphql_inputs import InvocationInput
+    from axon.v1.graphql_schema import build_schemas
+    from axon.v1.js_apollo import apollo_inputs
+    from axon.v1.js_graphql_clients import discover_clients as graphql_clients
+
+    servers, direct = apollo_inputs(sm.repo, facts, owners)
+    services = discover_graphql_specs(root, sm, facts)
+    providers = build_schemas(snap, sm.repo, services, facts, servers)
+    extra = graphql_clients(root, sm.repo, facts, owners)
+    if not (providers or direct or extra):
+        return None
+
+    def site(call: InvocationInput) -> tuple[str, int, int]:
+        return call.file, call.line, call.column
+
+    # Preserve direct Apollo's explicit client URI, options and overrides when
+    # proven. A wrapper may contribute several documents at a single site.
+    resolved = {site(c) for c in direct if c.uri and c.documents}
+    supplemental = [c for c in extra if site(c) not in resolved]
+    recovered = {site(c) for c in supplemental if c.documents}
+    calls = [c for c in direct if site(c) not in recovered]
+    existing = {site(c) for c in calls}
+    calls.extend(c for c in supplemental if site(c) not in existing)
+    calls.sort(key=site)
+    discover_graphql(root, services, facts, providers, calls, paths=paths)
+    for service in services.services:
+        provider = providers.get(service.id)
+        if provider is None:
+            continue
+        provider.origins.update(service.base_urls)
+        if provider.mounts:
+            mounts = json.dumps(sorted(provider.mounts))
+            for endpoint_id in provider.endpoints.values():
+                snap.nodes[endpoint_id].props["mounts"] = mounts
+    return GraphQLLinkInputs.capture(providers, calls)
+
+
 def _link_http(
     snap: GraphSnapshot,
     repo_id: str,
@@ -2177,13 +2220,13 @@ def _link_http(
     all_facts: list[FileFacts],
     sources: dict[str, str] | None = None,
     *,
-    graphql_links: GraphSnapshot | None = None,
+    graphql_inputs: GraphQLLinkInputs | None = None,
 ) -> None:
     from axon.v1.endpoint_catalog import EndpointCatalog
     from axon.v1.repository_links import prepare_link_inputs, resolve_repo_links
 
     inputs = prepare_link_inputs(
-        snap, sm, all_facts, sources or {}, repo_id=repo_id, graphql_links=graphql_links
+        snap, sm, all_facts, sources or {}, repo_id=repo_id, graphql_inputs=graphql_inputs
     )
     snap.link_inputs[repo_id] = inputs
     result = resolve_repo_links(snap, inputs, EndpointCatalog.from_snapshot(snap))

@@ -11,6 +11,23 @@ export function parseRoute(location: Pick<URL, "pathname" | "search">): Route {
   const id = params.get("api") || "";
   if (id) return { kind: "api", ...scope, id, ...(service ? { service } : {}) };
   const view = params.get("view");
+  if (view === "workspace") {
+    const from = params.get("from"), to = params.get("to"), q = params.get("q");
+    const asyncMode = params.get("flow") === "async";
+    return { kind: view, ...(params.get("group") === "service" ? { group: "service" as const } : {}),
+      ...(asyncMode ? { flow: "async" as const } : {}),
+      ...(from ? { from } : {}), ...(to ? { to } : {}), ...(q ? { q } : {}),
+      ...(!asyncMode && to && params.get("upstream") === "true" ? { upstream: true } : {}) };
+  }
+  if (view === "consumed") {
+    const status = params.get("status");
+    const q = params.get("q"), protocol = params.get("protocol");
+    const operation = params.get("kind"), destination = params.get("destination");
+    return { kind: view, ...scope, ...(service ? { service } : params.get("unowned") === "true" ? { unowned: true } : {}),
+      ...(q ? { q } : {}), ...(protocol ? { protocol: protocol.toLowerCase() } : {}),
+      ...(operation ? { operation: operation.toLowerCase() } : {}), ...(destination ? { destination } : {}),
+      ...(status === "resolved" || status === "external" || status === "unresolved" || status === "mismatch" ? { status } : {}) };
+  }
   if (view === "function") {
     const sort = params.get("sort");
     const used = params.getAll("used"), defined = params.getAll("defined"), kinds = params.getAll("kind");
@@ -45,7 +62,23 @@ export function routeUrl(route: Route): string {
     if (route.service) { params.set("view", "apis"); params.set("service", route.service); }
   } else {
     params.set("view", route.kind);
-    if ((route.kind === "ask" || route.kind === "function") && route.q) params.set("q", route.q);
+    if ((route.kind === "ask" || route.kind === "function" || route.kind === "workspace") && route.q) params.set("q", route.q);
+  }
+  if (route.kind === "workspace") {
+    if (route.group) params.set("group", route.group);
+    if (route.from) params.set("from", route.from);
+    if (route.to) params.set("to", route.to);
+    if (route.flow) params.set("flow", route.flow);
+    else if (route.upstream && route.to) params.set("upstream", "true");
+  }
+  if (route.kind === "consumed") {
+    if (route.service) params.set("service", route.service);
+    else if (route.unowned) params.set("unowned", "true");
+    if (route.q) params.set("q", route.q);
+    if (route.protocol) params.set("protocol", route.protocol);
+    if (route.operation) params.set("kind", route.operation);
+    if (route.destination) params.set("destination", route.destination);
+    if (route.status) params.set("status", route.status);
   }
   if (route.kind === "function") {
     for (const v of route.used ?? []) params.append("used", v);
@@ -65,6 +98,8 @@ export function routeUrl(route: Route): string {
 export function resolveRoute(next: Route, current: Route,
   services: Pick<GNode, "repo_id" | "service_id">[],
   apis: Pick<GNode, "id" | "repo_id" | "service_id">[]): Route {
+  // Workspace selection must also show callers outside the current catalog.
+  if (next.kind === "workspace") return next;
   let repo = next.repo ?? current.repo;
   if (next.kind === "api") {
     const endpoint = apis.find(a => a.id === next.id);
@@ -82,8 +117,9 @@ export function resolveRoute(next: Route, current: Route,
 }
 
 
-/** Keep function exploration open when the repository switcher changes scope. */
+/** Keep exploration filters while clearing repository-specific selections. */
 export function repositoryRoute(current: Route, repo: string): Route {
+  if (current.kind === "consumed") return { ...current, repo, service: undefined, unowned: undefined, destination: undefined };
   if (current.kind === "function") return { ...current, repo, used: undefined,
     defined: undefined, fn: undefined, offset: 0 };
   return repo ? { kind: "services", repo } : { kind: "apis", repo: "" };

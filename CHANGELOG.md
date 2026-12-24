@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Explore the workspace by repository or service, trace upstream APIs
+  and inspect static call sites. Export the same graph through HTTP, MCP
+  or `axon workspace-graph` and pass it to an optional local plugin.
+
 - Link independently indexed repositories in one atomic schema-2 publication,
   with retained caller replay on target churn/removal and durable Neo4j restart.
   Explicit target repos and literal authority bindings keep same-named services

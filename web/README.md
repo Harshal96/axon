@@ -12,8 +12,8 @@ web/
     types.ts        shared DOMAIN data model (mirrors /api/v1 shapes)
     ui.ts           Tone, Theme light/dark/system/colour + hue
     utils.ts hooks.ts
-    layout.ts catalog.ts
-                    pure per-API graph layout + catalog derivations (node --test)
+    layout.ts catalog.ts workspace.ts consumed.ts
+                    pure graph layout and catalog derivations (node --test)
   components/   copied from Arc UI/components (import from "@components")
     primitives/     Button, Chip, PillTabs, Segmented · Page, PageHeader,
                     Section, Card, Stat, EmptyState, MultiSelect
@@ -23,7 +23,7 @@ web/
                     catalog pieces (ApiTable, MethodChip)
   src/          the app (Arc's platform/ equivalent)
     App.tsx         router + theme/connection/catalogue state
-    pages/          ServicesPage, ServicePage, ApisPage,
+    pages/          WorkspacePage, ServicesPage, ServicePage, ApisPage, ConsumedPage,
                     ApiPage, AskPage, FunctionsPage, ToolsPages, IndexCard
     lib/            live-client.ts (/api/v1 client), demo-client.ts +
                     demo.ts (fixture dataset, demo build only)
@@ -110,10 +110,14 @@ query parameters:
   `api` is the full endpoint node ID returned by `/api/v1/apis`; navigation
   encodes it with `URLSearchParams` and includes its owning service.
 - `/repos/sample?view=apis&service=items` opens a service-filtered API catalog.
-- `view=services|ask|function|impact|onboard` opens another page; Ask and
+- `/repos/sample?view=consumed&service=items&protocol=graphql&kind=query`
+  opens GraphQL queries made by that service.
+- `view=services|workspace|ask|function|impact|onboard` opens another page; Ask and
   Function links can also contain `q`.
 
-The repository switcher changes scope; All repositories returns to `/`.
+The repository switcher changes scope. On smaller screens, the sidebar
+starts folded and the repository menu scrolls to reach every project.
+**All repositories** clears the caller scope on **APIs consumed**.
 Catalog requests include the repository filter, and cross-repository API
 navigation follows the endpoint's ownership. URLs initialize the page before
 catalog loading, and navigation uses browser history for Back/Forward. Refresh
@@ -121,9 +125,75 @@ and pasted links work when the host serves `index.html` for `/repos/*` paths
 (the Vite development and preview servers provide this SPA fallback).
 `base/routing.ts` owns URL parsing/serialization and has pure regression tests.
 The API page loads detail and graph together from one committed publication.
+Choose **Show more** on a partial request flow to expand internal helpers
+and owner links. **Next page** and **Previous page** load bounded diagram
+pages for larger closures. Each page repeats the paths needed to understand
+its calls. **Compact graph** restores the initial diagram. All indexed
+callers and outbound targets remain listed below the diagram on every page.
 
 Framework-inferred call edges retain their evidence rule and use dashed base strokes,
 including when motion is paused or reduced. Hover titles identify the inference rule.
+
+## Workspace graph
+
+Open **Explore → Workspace graph** or `/?view=workspace` to see all indexed
+repositories in one publication, including projects with no known calls.
+Switch to **Services** to split repositories into their services. Left
+cards show outgoing calls and right cards show incoming calls. A horizontal
+arrow connects two APIs within the same group. External HTTP and SDK providers and
+unresolved destinations have separate cards.
+
+Select a destination to see its callers, or select an arrow to inspect a
+particular direction. Each static site counts once per group pair, including
+when several API handlers reach the same helper. Expand the additional
+source APIs to inspect all of them. Select an endpoint to open its request
+flow or a caller to open the function. The displayed confidence and rule
+apply to the final call site. The **Include upstream APIs** option walks
+backwards through the selected calls by exact API ID. Search narrows direct
+matches first, then upstream traversal adds the callers of those matches.
+
+When Axon cannot trace an API handler to the caller, it shows the caller's
+own repository and service. **No service** marks symbols and standalone
+projects without a service assignment. Use **Unresolved calls**,
+**Schema mismatches** or **Callers with no service** to review those groups in
+**APIs consumed** across the workspace. Search also matches plugin names.
+When provenance is available, call evidence identifies native matches and
+names the plugin for plugin-supplied matches.
+
+When the index supplies asynchronous connections, switch to **Async flows**
+(`/?view=workspace&flow=async`). Group producers and consumers by repository
+or service, or search by channel, kind, symbol, file, rule or plugin. Select
+an arrow to see the matching flows. Open either symbol to inspect its code.
+Async flows are separate from API calls and upstream traversal. The graph
+cannot establish runtime delivery or execution.
+
+`GET /api/v1/workspace-graph` supplies all nodes and calls in one read.
+Refresh fetches the latest publication. Links preserve search (`q`),
+grouping (`group=service`), selected group IDs (`from`, `to`) and
+`upstream=true`. Missing calls remain unknown, particularly for partial
+or unsound repositories. The graph reports static evidence only.
+
+## APIs consumed
+
+The sidebar, service detail and API catalog open the outbound inventory at
+`?view=consumed`. The caller scope can span all repositories, one repository
+or one service, including services with no exposed endpoints. With no service
+filter, calls from unowned symbols are included. Use `unowned=true` to see
+only those calls.
+
+`GET /api/v1/consumed` takes optional `repo_id` and `service_id` filters.
+The UI groups resolved targets by destination repository and service, and
+lists external dependencies and unresolved calls separately. The URL also
+retains `q`, `destination`, `protocol`, `kind` (HTTP method or GraphQL
+operation kind) and `status` (`resolved`, `external`, `unresolved` or
+`mismatch`). Schema mismatches are a subset of unresolved calls. The demo
+build derives its inventory from the fixture graph.
+
+Expand a target for source evidence and caller links. Graph opens the
+destination API in its own repository. Counts describe static analysis.
+One source invocation can select several GraphQL root fields. Distinct call
+sites use the caller symbol, file, line and column. Dynamic calls can be
+missing. A listed call does not establish runtime traffic.
 
 ## Functions → APIs
 

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import argparse
 import asyncio
 import logging
 import os
@@ -18,7 +19,7 @@ from axon.config import get_settings
 from axon.db.connection import close_drivers, verify_connectivity
 from axon.v1.api import router as v1_router
 from axon.v1.jobs import JOBS
-from axon.v1.store import make_store
+from axon.v1.store import MemoryStore, load_snapshot_file, make_store
 
 logger = logging.getLogger(__name__)
 
@@ -37,6 +38,9 @@ def _prewarm_store(store: Any) -> None:
 async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     """Application lifespan: startup + shutdown."""
     logger.info("axon API starting up...")
+    if app.state.snapshot_mode:
+        yield
+        return
 
     app.state.warming = get_settings().axon_store == "neo4j"
     app.state.warmup_progress = {"phase": "connect", "done": 0, "total": 1}
@@ -67,7 +71,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     await close_drivers()
 
 
-def create_app() -> FastAPI:
+def create_app(*, snapshot: Path | None = None) -> FastAPI:
     settings = get_settings()
     app = FastAPI(
         title="axon",
@@ -76,7 +80,12 @@ def create_app() -> FastAPI:
         debug=settings.api_debug,
         lifespan=lifespan,
     )
-    app.state.v1_store = make_store(settings.axon_store)
+    app.state.snapshot_mode = snapshot is not None
+    app.state.v1_store = (
+        MemoryStore(load_snapshot_file(snapshot))
+        if snapshot is not None
+        else make_store(settings.axon_store)
+    )
     app.state.warming = False
     app.state.warmup_progress = {"phase": "idle", "done": 0, "total": 0}
 
@@ -90,7 +99,7 @@ def create_app() -> FastAPI:
 
     app.add_middleware(
         CORSMiddleware,
-        allow_origins=["*"],  # Tighten in production
+        allow_origins=[] if snapshot is not None else ["*"],
         allow_credentials=True,
         allow_methods=["*"],
         allow_headers=["*"],
@@ -101,6 +110,8 @@ def create_app() -> FastAPI:
     async def publication_header(
         request: Request, call_next: Callable[[Request], Awaitable[Response]]
     ) -> Response:
+        if app.state.snapshot_mode and request.method not in {"GET", "HEAD", "OPTIONS"}:
+            return JSONResponse({"detail": "Snapshot mode is read-only"}, status_code=405)
         response = await call_next(request)
         publication_id = getattr(request.state, "publication_id", "")
         if publication_id:
@@ -132,11 +143,19 @@ app = create_app()
 
 
 def main() -> None:
+    parser = argparse.ArgumentParser(description="Serve the Axon API")
+    parser.add_argument(
+        "--snapshot", type=Path, help="Serve a local snapshot read-only on loopback"
+    )
+    args = parser.parse_args()
     settings = get_settings()
     logging.basicConfig(
         level=settings.log_level,
         format="%(asctime)s %(levelname)s %(name)s — %(message)s",
     )
+    if args.snapshot is not None:
+        uvicorn.run(create_app(snapshot=args.snapshot), host="127.0.0.1", port=settings.api_port)
+        return
     uvicorn.run(
         "axon.api.app:app",
         host=settings.api_host,

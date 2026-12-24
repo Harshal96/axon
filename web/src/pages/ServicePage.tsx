@@ -1,7 +1,7 @@
 /* Service detail — the service's APIs. Callers, outbound calls, and
    the request-flow graph live on each API's own page (per-API ego
    graph); this page never loads a whole-graph view. */
-import { Bot } from "lucide-react";
+import { ArrowUpRight, Bot } from "lucide-react";
 import {
   ApiTable, Card, EmptyState, MethodChip, Page, PageHeader,
   Section, Stat,
@@ -29,8 +29,10 @@ export function ServicePage({ id, services, apis, go, openApi }: {
         sub={svc.repo_id}
         meta={<span className="chip">{svc.props.framework || svc.props.language || "auto"}</span>}
         actions={<>
-          <button className="btn" onClick={() => go({ kind: "apis", service: id })}>
+          <button className="btn" onClick={() => go({ kind: "apis", repo: svc.repo_id, service: id })}>
             API catalog</button>
+          <button className="btn" onClick={() => go({ kind: "consumed", repo: svc.repo_id, service: id })}>
+            <ArrowUpRight size={14} aria-hidden /> APIs consumed</button>
           <button className="btn primary"
             onClick={() => go({ kind: "ask", repo: svc.repo_id,
               q: `What services does ${JSON.stringify(svc.id)} call?` })}>
@@ -49,14 +51,16 @@ export function ServicePage({ id, services, apis, go, openApi }: {
 
         <Section title={`APIs · ${svcApis.length}`}>
           {svcApis.length === 0
-            ? <EmptyState title="No APIs indexed" text="This service exposes no API in the graph yet." />
+            ? <EmptyState title="No exposed APIs indexed" text="This service may still call other APIs."
+                action={<button className="btn" onClick={() => go({ kind: "consumed", repo: svc.repo_id, service: id })}>
+                  View APIs consumed</button>} />
             : <ApiTable apis={svcApis} openApi={openApi} showService={false} />}
         </Section>
-        <p className="dim t-sm">
+        {svcApis.length > 0 && <p className="dim t-sm">
           Tip: <MethodChip method="GET" /> rows open the per-API graph —
           callers on the left, handler code in the middle, outbound calls
           flowing right.
-        </p>
+        </p>}
       </div>
     </Page>
   );

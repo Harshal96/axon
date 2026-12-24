@@ -26,3 +26,4 @@ export * from "./domain/model-picker";
 
 export * from "./primitives/MultiSelect";
 export * from "./domain/functions";
+export * from "./domain/workspace";

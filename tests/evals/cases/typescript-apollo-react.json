@@ -1,0 +1,22 @@
+{
+  "id": "typescript-apollo-react",
+  "language": "typescript",
+  "framework": "apollo-react",
+  "variant": "A provider-backed hook reads an aliased root and an imported fragment. A mutation uses an explicit client. A cache-only read has no network edge.",
+  "repo": "evals/typescript-apollo-react",
+  "services": ["market", "storefront"],
+  "source_files": 5,
+  "endpoints": [
+    {"service": "market", "coordinate": "Query.stock", "operation_kind": "query", "return_type": "Int!"},
+    {"service": "market", "coordinate": "Query.open", "operation_kind": "query"},
+    {"service": "market", "coordinate": "Query.price", "operation_kind": "query"},
+    {"service": "market", "coordinate": "Mutation.reserve", "operation_kind": "mutation"}
+  ],
+  "links": [
+    {"from": "symbol:ui/App.tsx::Availability", "to": "market:Query.stock"},
+    {"from": "symbol:ui/App.tsx::Availability", "to": "market:Query.open"},
+    {"from": "symbol:ui/App.tsx::Reservation", "to": "market:Mutation.reserve"}
+  ],
+  "service_map": [],
+  "unresolved_count": 0
+}

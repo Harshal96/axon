@@ -6,12 +6,13 @@ shared, while containers and traversal caches always belong to one publication.
 
 from __future__ import annotations
 
+from collections import Counter
 from copy import deepcopy
 from dataclasses import dataclass, field
 
 from axon.v1.graph import GraphSnapshot
 from axon.v1.link_inputs import RepoLinkInputs, RepoLinkReport
-from axon.v1.models import EdgeKind, GraphEdge, GraphNode, NodeKind
+from axon.v1.models import AsyncFlow, EdgeKind, GraphEdge, GraphNode, NodeKind
 
 
 def edge_key(edge: GraphEdge) -> str:
@@ -35,6 +36,8 @@ class GraphDelta:
     link_reports: dict[str, RepoLinkReport] | None = None
     publication_id: str | None = None
     schema_version: int | None = None
+    index_plugins: list[str] | None = None
+    async_flows: list[AsyncFlow] | None = None
 
     def apply(self, base: GraphSnapshot) -> GraphSnapshot:
         nodes = {k: v for k, v in base.nodes.items() if k not in self.remove_node_ids}
@@ -53,6 +56,12 @@ class GraphDelta:
             else self.schema_version,
             nodes=nodes,
             edges=edges,
+            index_plugins=list(
+                base.index_plugins if self.index_plugins is None else self.index_plugins
+            ),
+            async_flows=deepcopy(
+                base.async_flows if self.async_flows is None else self.async_flows
+            ),
             unresolved=list(base.unresolved if self.unresolved is None else self.unresolved),
             diagnostics=list(base.diagnostics if self.diagnostics is None else self.diagnostics),
             commit=base.commit if self.commit is None else self.commit,
@@ -93,6 +102,8 @@ class GraphDelta:
             link_reports=target.link_reports,
             publication_id=target.publication_id,
             schema_version=target.schema_version,
+            index_plugins=list(target.index_plugins),
+            async_flows=deepcopy(target.async_flows),
         )
 
 
@@ -100,17 +111,28 @@ def lost_cross_repo_links(
     before: GraphSnapshot, after: GraphSnapshot, replaced: set[str]
 ) -> list[dict[str, str | int]]:
     """Previously resolved call sites that changed targets during retained replay."""
-    resolved = {
-        (edge.from_id, edge.to_id, edge.evidence.file, edge.evidence.line)
+
+    def location(edge: GraphEdge) -> tuple[str, str, str, int, str, str]:
+        return (
+            edge.from_id,
+            edge.to_id,
+            edge.evidence.file,
+            edge.evidence.line,
+            edge.props.get("operation_location", ""),
+            edge.props.get("column", ""),
+        )
+
+    resolved = Counter(
+        location(edge)
         for edge in after.edges
         if edge.kind == EdgeKind.CALLS_API
         and (target := after.nodes.get(edge.to_id)) is not None
         and target.kind == NodeKind.API_ENDPOINT
-    }
-    lost: dict[tuple[str, str, str, int], dict[str, str | int]] = {}
-    for edge in before.edges:
-        if edge.kind != EdgeKind.CALLS_API:
-            continue
+    )
+    lost: list[dict[str, str | int]] = []
+    # Match exact coordinates before accommodating older inputs without columns.
+    previous = (edge for edge in before.edges if edge.kind == EdgeKind.CALLS_API)
+    for edge in sorted(previous, key=location, reverse=True):
         caller = before.nodes.get(edge.from_id)
         target = before.nodes.get(edge.to_id)
         if (
@@ -122,16 +144,23 @@ def lost_cross_repo_links(
             or caller.repo_id == target.repo_id
         ):
             continue
-        key = (caller.id, target.id, edge.evidence.file, edge.evidence.line)
-        if key not in resolved:
-            lost[key] = {
-                "caller_id": caller.id,
-                "caller_repo": caller.repo_id,
-                "target_id": target.id,
-                "file": edge.evidence.file,
-                "line": edge.evidence.line,
-            }
-    return [lost[key] for key in sorted(lost)]
+        key = location(edge)
+        if not key[-1] and not resolved[key]:
+            key = next((k for k, n in resolved.items() if n and k[:-1] == key[:-1]), key)
+        if resolved[key]:
+            resolved[key] -= 1
+        else:
+            lost.append(
+                {
+                    "caller_id": caller.id,
+                    "caller_repo": caller.repo_id,
+                    "target_id": target.id,
+                    "file": edge.evidence.file,
+                    "line": edge.evidence.line,
+                    **({"column": key[-1]} if key[-1] else {}),
+                }
+            )
+    return list(reversed(lost))
 
 
 def replace_repositories(

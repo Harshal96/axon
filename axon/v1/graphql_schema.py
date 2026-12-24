@@ -50,6 +50,8 @@ class ProviderSchema:
     endpoints: dict[str, str] = field(default_factory=dict)
     mounts: set[str] = field(default_factory=set)
     dependencies: set[str] = field(default_factory=set)
+    origins: set[str] = field(default_factory=set)
+    evidence: list[str] = field(default_factory=list)
 
 
 def _identity(doc: DocumentSource) -> tuple[str, int, int]:
@@ -366,4 +368,8 @@ def build_schemas(
             registrations,
             complete,
         )
+    if providers:
+        from .strawberry_resolvers import bind_strawberry
+
+        bind_strawberry(snap, sm, files, {k: v for k, v in providers.items() if not by_service[k]})
     return providers

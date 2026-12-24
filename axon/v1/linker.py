@@ -94,26 +94,6 @@ def client_target_scopes(clients: list[ClientDecl], repo: str) -> frozenset[Serv
     )
 
 
-def declared_base_targets(
-    sm: ServiceMap, repo_id: str, url: str, from_service: str
-) -> set[ServiceRef]:
-    """Resolve a GraphQL URI against caller-owned clients and local providers."""
-    ref = base_reference(url)
-    clients = {
-        (client.target_repo or repo_id, client.target_service)
-        for service in sm.services
-        if service.id == from_service
-        for client in service.clients
-        if client.target_service
-        and any(_base_prefix(base, url, ref) is not None for base in client.base_urls)
-    }
-    return clients or {
-        (repo_id, service.id)
-        for service in sm.services
-        if any(_base_prefix(base, url, ref) is not None for base in service.base_urls)
-    }
-
-
 def declared_base_prefixes(
     fact: HttpFact,
     index: EndpointCatalog,

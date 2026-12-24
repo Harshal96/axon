@@ -167,6 +167,28 @@ def _slug(name: str) -> str:
     return s or "service"
 
 
+def _draft_client_ids(directories: list[str]) -> dict[str, str]:
+    """Keep unique basenames and disambiguate other drafts by relative path."""
+    ids = {path: _slug(Path(path).name) for path in directories}
+    counts = Counter(ids.values())
+    used = {name for name, count in counts.items() if count == 1}
+    for path, name in ids.items():
+        if counts[name] == 1:
+            continue
+        for parent in reversed(Path(path).parts[:-1]):
+            name = f"{_slug(parent)}-{name}"
+            if name not in used:
+                break
+        if name in used:
+            # Different paths can normalize to the same slug at every depth.
+            suffix = hashlib.sha256(path.encode()).hexdigest()[:8]
+            while name in used:
+                name += "-" + suffix
+        used.add(name)
+        ids[path] = name
+    return ids
+
+
 def _factory_matches(dotted: str, slug: str, package: bool = False) -> bool:
     """settings.GET_PAYMENTS_API / paymentscli vs client slug paymentscli."""
     leaf = dotted.rsplit(".", 1)[-1].lower()
@@ -680,10 +702,10 @@ def scan_repo(
     # to the first service as a draft for human completion.
     if services:
         draft_dirs = sorted(set(repo.client_dirs))[:5]
-        for cd in draft_dirs:
-            if any(_is_under(cd, s.roots[0]) for s in services):
-                continue
-            slug = _slug(Path(cd).name)
+        candidates = [
+            cd for cd in draft_dirs if not any(_is_under(cd, s.roots[0]) for s in services)
+        ]
+        for cd, slug in _draft_client_ids(candidates).items():
             factories = [f for f in sorted(repo.factory_names) if _factory_matches(f, slug)]
             if not factories and len(draft_dirs) == 1:
                 factories = sorted(repo.factory_names)
