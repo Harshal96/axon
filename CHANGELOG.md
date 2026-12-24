@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Update GraphQL-core, Starlette and Vite for security fixes. Development token
+  checks use the ASGI request path. The GraphQL-core upgrade changes the GraphQL
+  and JavaScript/TypeScript parser fingerprints, triggering one automatic full
+  rebuild on the next index.
+
 - Link independently indexed repositories in one atomic schema-2 publication,
   with retained caller replay on target churn/removal and durable Neo4j restart.
   Explicit target repos and literal authority bindings keep same-named services
