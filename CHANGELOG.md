@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Update certifi and idna for HTTPS certificate verification and international
+  hostnames in the CLI, model client and standalone MCP adapter.
+
 - Update GraphQL-core, Starlette and Vite for security fixes. Development token
   checks use the ASGI request path. The GraphQL-core upgrade changes the GraphQL
   and JavaScript/TypeScript parser fingerprints, triggering one automatic full

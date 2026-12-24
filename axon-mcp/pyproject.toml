@@ -8,6 +8,9 @@ authors = [{ name = "Harshal Parekh" }]
 requires-python = ">=3.10"
 dependencies = [
     "httpx>=0.24.0",
+    # The standalone adapter does not inherit axon-core's HTTPX security floors.
+    "certifi>=2026.10.19",
+    "idna>=3.15",
     # The adapter uses the 1.x low-level Server API; pin below the 2.x break.
     "mcp>=1.2.0,<2",
     "pydantic>=2.4.0",
