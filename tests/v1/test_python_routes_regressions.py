@@ -64,6 +64,78 @@ app.router.add_get('/ready', status)
     }
 
 
+def test_fastapi_explicit_registrations_keep_handler_and_registration_line():
+    facts = parse_python(
+        "catalog/routes.py",
+        """import fastapi as fa
+from fastapi import APIRouter as Router
+from .handlers import status
+app = fa.FastAPI(prefix="/ignored")
+router = Router(prefix="/v1")
+app.add_api_route(path="/ready", endpoint=status, methods=None)
+router.add_api_route("/status", status, methods=["get", "POST", "GET"], operation_id="statusProbe")
+""",
+    )
+    assert [
+        (r.method, r.path, r.handler, r.line, r.router, r.operation_id) for r in facts.routes
+    ] == [
+        ("GET", "/ready", "catalog.handlers.status", 6, "app", "status"),
+        ("GET", "/v1/status", "catalog.handlers.status", 7, "router", "statusProbe"),
+        ("POST", "/v1/status", "catalog.handlers.status", 7, "router", "statusProbe"),
+    ]
+    assert all(r.framework == "fastapi" for r in facts.routes)
+
+
+def test_fastapi_app_factory_links_each_scoped_handler_and_late_module_function():
+    source = """from fastapi import FastAPI
+app = FastAPI()
+def mount_first():
+    from .first import status
+    app.add_api_route("/first", status)
+def mount_second():
+    from .second import status
+    app.add_api_route("/second", status)
+def mount_global():
+    app.add_api_route("/later", later)
+def later(): pass
+"""
+    routes = parse_python("pkg/routes.py", source).routes
+    assert [(r.path, r.handler) for r in routes] == [
+        ("/first", "pkg.first.status"),
+        ("/second", "pkg.second.status"),
+        ("/later", "later"),
+    ]
+
+
+def test_fastapi_explicit_registrations_skip_unknown_receivers_and_arguments():
+    facts = parse_python(
+        "catalog/routes.py",
+        """from fastapi import FastAPI, APIRouter
+from other import Router
+app = FastAPI()
+routes = Router()
+def status(): pass
+routes.add_api_route("/unrelated", status)
+app.add_api_route(configured_path(), status)
+app.add_api_route("/dynamic-handler", make_handler())
+app.add_api_route("/dynamic-methods", status, methods=enabled_methods)
+app.add_api_route("/mixed", status, methods=["GET", configured_method()])
+app.add_api_route("/double", status, endpoint=status)
+app.add_api_route(f"/{configured_path()}", status)
+runtime_handler = make_handler()
+app.add_api_route("/computed", runtime_handler)
+app.add_api_route("/kwargs", status, **options)
+def register(app):
+    app.add_api_route("/shadowed", status)
+app = routes
+app.add_api_route("/rebound", status)
+unknown_prefix = APIRouter(prefix=get_prefix())
+unknown_prefix.add_api_route("/dynamic-prefix", status)
+""",
+    )
+    assert facts.routes == []
+
+
 def test_http_bound_url_and_generated_operation_name():
     facts = parse_python(
         "client.py",
