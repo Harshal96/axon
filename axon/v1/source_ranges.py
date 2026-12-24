@@ -38,6 +38,7 @@ def delimiter_pairs(masked: str, opening: str, closing: str) -> dict[int, int]:
 
 
 def split_expression(value: str, delimiter: str) -> list[str]:
+    """Split at a delimiter outside comments, literals and nested expressions."""
     masked = mask_source(value)
     depth = 0
     result = []

@@ -58,7 +58,11 @@ PARSER_FINGERPRINTS = {
         + (["java_constants"] if lang == "java" else ["sdk_catalog"] if lang == "python" else []),
         PARSER_EPOCHS[suffix],
     )
-    for suffix, lang in {".py": "python", ".java": "java", ".go": "go"}.items()
+    for suffix, lang in {
+        ".py": "python",
+        ".java": "java",
+        ".go": "go",
+    }.items()
 }
 # The JS, JSX, TS and TSX grammars share extraction code. Their suffix remains
 # part of each per-file cache key. Bump the JS epoch when updating grammar pins.
@@ -83,6 +87,9 @@ INDEXER_FINGERPRINT = _modules(
     [
         "indexer",
         "linker",
+        "endpoint_catalog",
+        "repository_links",
+        "link_inputs",
         "manual_corrections",
         "framework_hooks",
         "client_discovery",
@@ -100,8 +107,20 @@ INDEXER_FINGERPRINT = _modules(
     ],
     [INDEXER_VERSION, PARSER_FINGERPRINTS],
 )
-# DDL and serialization live together; hashing the module also catches codec changes.
-STATE_FINGERPRINT = _modules(["indexstate"], STATE_VERSION)
+# Persistent state includes the private typed link codec and its model dependencies.
+STATE_FINGERPRINT = _modules(
+    [
+        "indexstate",
+        "link_publication",
+        "persistent_publication",
+        "link_inputs",
+        "graph",
+        "facts",
+        "models",
+        "servicemap",
+    ],
+    STATE_VERSION,
+)
 
 
 def build_versions() -> str:

@@ -23,7 +23,8 @@ export function apiOperation(n: GNode): string {
 }
 
 export function apiQuestionRef(n: GNode): string {
-  return n.props.protocol === "graphql" ? `${nodeLabel(n)} in \`${n.service_id}\`` : nodeLabel(n);
+  // The same HTTP route or GraphQL coordinate may exist in more than one repository.
+  return JSON.stringify(n.id);
 }
 
 export interface ServiceRow {

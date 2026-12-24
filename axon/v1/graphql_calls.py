@@ -49,7 +49,7 @@ from axon.v1.models import (
     graphql_external_node_id,
 )
 from axon.v1.parse_graphql import document_ast, error_positions, source_position
-from axon.v1.servicemap import ServiceMap
+from axon.v1.servicemap import ServiceMap, owner_of
 
 _MAX_DEPTH = 48
 _MAX_SELECTIONS = 2048
@@ -340,16 +340,17 @@ def _root_fields(
 
 
 def _targets(
-    uri: str, sm: ServiceMap, repo_id: str, providers: dict[str, ProviderSchema]
+    call: InvocationInput, sm: ServiceMap, repo_id: str, providers: dict[str, ProviderSchema]
 ) -> list[ProviderSchema]:
     try:
-        url = urlsplit(uri)
+        url = urlsplit(call.uri)
     except ValueError:
         return []
     if url.scheme not in {"http", "https"} or not url.hostname:
         return []
     clean = url._replace(query="", fragment="").geturl()
-    scopes = declared_base_targets(sm, repo_id, clean, clean)
+    _, caller = owner_of(sm, call.file)
+    scopes = declared_base_targets(sm, repo_id, clean, caller)
     return [
         providers[service]
         for repo, service in sorted(scopes)
@@ -489,7 +490,7 @@ def link_graphql_calls(
     for call in calls:
         if call.cache_only:
             continue
-        targets = _targets(call.uri, sm, repo_id, providers)
+        targets = _targets(call, sm, repo_id, providers)
         client_dependencies = set(call.dependencies) | {d.path for d in call.documents}
         dependencies = client_dependencies.union(*(provider.dependencies for provider in targets))
         props = {

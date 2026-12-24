@@ -43,6 +43,7 @@ def test_computed_transport_method_keeps_path_without_picking_a_verb(via):
     assert snap.nodes[edge.to_id].kind == NodeKind.EXTERNAL_API
     assert edge.props["url"] == "/items"
     assert edge.evidence.rule == "unresolved:dynamic-method"
+    assert edge.props["method"] == snap.nodes[edge.to_id].props["method"] == "UNKNOWN"
     assert edge.props["candidates"] == "[]"
 
 

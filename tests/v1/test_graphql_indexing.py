@@ -111,6 +111,33 @@ def test_calls_distinguish_invocation_columns_and_exclusions(checkout):
         assert snapshot.nodes[edge.to_id].kind == NodeKind.EXTERNAL_API
 
 
+def test_retained_graphql_calls_survive_unrelated_publications(checkout):
+    from axon.v1.link_publication import decode_link_inputs, encode_link_inputs
+    from tests.v1.test_multirepo_linking import repository
+
+    source, _ = index_repo(checkout, workers=1, use_cache=False)
+    # A cold reader can restore the source generation without access to the checkout.
+    rows = encode_link_inputs(source.link_inputs, owner=REPO, generation="first")
+    source.link_inputs = decode_link_inputs(rows)
+    store = MemoryStore()
+    store.save(source)
+    store.save(repository("other", "orders"))
+    published = store.load()
+
+    assert published.complete_link_inputs(REPO)
+    for caller in ("orderPage", "pollTwice", "computed", "wrongPath"):
+        expected = call_edges(source, caller)
+        assert expected and call_edges(published, caller) == expected
+        assert all(published.nodes[e.to_id] == source.nodes[e.to_id] for e in expected)
+    assert published.link_reports[REPO] == source.link_reports[REPO]
+    assert any("unresolved:graphql-" in message for message in published.unresolved)
+
+    remaining = store.remove_repository(REPO)
+    assert not remaining.unresolved
+    assert not any("unresolved:graphql-" in message for message in remaining.diagnostics)
+    assert all(n.repo_id != REPO for n in remaining.nodes.values())
+
+
 def test_warm_cache_and_evidenced_scope_match_cold_build(checkout):
     cold, _ = index_repo(checkout, workers=1, use_cache=True)
     timings = IndexTimings()

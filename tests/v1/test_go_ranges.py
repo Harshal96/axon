@@ -83,7 +83,7 @@ func send(path, id string) {
 """,
     )
     assert [(c.line, c.method, c.url) for c in facts.http_calls] == [
-        (4, "GET", "/{dynamic}"),
+        (4, "GET", "https://example.test/orders/{id}"),
         (5, "PUT", "/{dynamic}"),
         (6, "HEAD", "/{dynamic}"),
         (7, "POST", "https://example.test/status"),

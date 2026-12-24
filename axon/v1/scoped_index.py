@@ -81,7 +81,9 @@ def resolve_endpoint(
     ref = api_ref.strip()
     node = snap.nodes.get(ref)
     if node is not None and node.kind == NodeKind.API_ENDPOINT:
-        if (service and node.service_id != service) or (repo and node.repo_id != repo):
+        if repo and node.repo_id != repo:
+            raise ValueError(f"unknown API: {api_ref}")
+        if service and node.service_id != service:
             raise ValueError(f"API outside requested scope: {api_ref}")
         return node
     matches = [
@@ -114,7 +116,7 @@ def endpoint_files(snap: GraphSnapshot, endpoint_id: str) -> set[str]:
             files.add(handler.file)
     for symbol_id in closure:
         node = snap.nodes.get(symbol_id)
-        if node is not None and node.file:
+        if node is not None and node.repo_id == ep.repo_id and node.file:
             files.add(node.file)
     for edge in snap.edges:
         relevant = (
@@ -125,7 +127,8 @@ def endpoint_files(snap: GraphSnapshot, endpoint_id: str) -> set[str]:
             )
             or (edge.kind == EdgeKind.CALLS and edge.from_id in closure)
         )
-        if relevant:
+        source = snap.nodes.get(edge.from_id)
+        if relevant and source is not None and source.repo_id == ep.repo_id:
             files.update(graphql_dependency_paths(edge))
             if edge.evidence.file:
                 files.add(edge.evidence.file)
@@ -200,3 +203,26 @@ def evict_scoped_facts(root: Path, paths: set[str]) -> None:
         except OSError:
             # Fresh tasks bypass the cache even when removing an entry fails.
             continue
+
+
+def repository_view(snap: GraphSnapshot, repo: str) -> GraphSnapshot:
+    """Independent caller view, including the current targets of its outbound edges."""
+    owned = {node.id for node in snap.nodes.values() if node.repo_id == repo}
+    edges = [edge for edge in snap.edges if edge.from_id in owned]
+    ids = owned | {edge.to_id for edge in edges}
+    report = snap.link_reports.get(repo)
+    view = GraphSnapshot(
+        schema_version=snap.schema_version,
+        nodes={key: node for key, node in snap.nodes.items() if key in ids},
+        edges=[edge for edge in edges if edge.to_id in ids],
+        unresolved=report.unresolved if report else [],
+        diagnostics=list(
+            dict.fromkeys(snap.source_diagnostics(repo) + (report.diagnostics if report else []))
+        ),
+        commit=snap.nodes["repo::" + repo].props.get("commit", snap.commit),
+        link_inputs={repo: snap.link_inputs[repo]} if repo in snap.link_inputs else {},
+        link_reports={repo: report} if report else {},
+        publication_id=snap.publication_id,
+        publication_stats=snap.publication_stats,
+    )
+    return view.model_copy(deep=True)

@@ -21,6 +21,8 @@ EXPECTED_SUPPORTED = {
     ("java", "spring"),
     ("java", "vertx"),
     ("go", "go-http"),
+    ("javascript", "http-client"),
+    ("typescript", "http-client"),
     ("javascript", "express"),
     ("typescript", "express"),
     ("graphql", "sdl"),

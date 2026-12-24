@@ -62,7 +62,7 @@ _WEBCLIENT_RE = re.compile(
     r"\.(get|post|put|patch|delete)\s*\(\s*\)\s*\.\s*uri\s*\(\s*\"([^\"]*)\"", re.IGNORECASE
 )
 _VERTX_CLIENT_RE = re.compile(
-    r"\bclient\.(get|post|put|patch|delete)\s*\(\s*(?:\d+\s*,\s*\"[^\"]*\"\s*,\s*)?\"([^\"]*)\"",
+    r"\bclient\.(get|post|put|patch|delete)\s*\(",
     re.IGNORECASE,
 )
 _IMPORT_RE = re.compile(r"^\s*import\s+(?:static\s+)?([\w.]+(?:\*)?);", re.MULTILINE)
@@ -74,6 +74,29 @@ _METHOD_BY_ANNOTATION = {
     "PatchMapping": "PATCH",
     "DeleteMapping": "DELETE",
 }
+_HTTP_METHODS = {"GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS", "TRACE", "CONNECT"}
+_HTTP_METHOD_PATTERN = re.compile(r"(?:(?:org\.springframework\.http\.)?HttpMethod\.)([A-Z]+)")
+
+
+def _http_method(expression: str, imports: list[str]) -> str:
+    expression = re.sub(r"\s+", "", mask_source(expression))
+    match = _HTTP_METHOD_PATTERN.fullmatch(expression)
+    if match and match[1] in _HTTP_METHODS:
+        return match[1]
+    if expression in _HTTP_METHODS and (
+        "org.springframework.http.HttpMethod." + expression in imports
+        or "org.springframework.http.HttpMethod.*" in imports
+    ):
+        return expression
+    # A dynamic verb is not an ANY endpoint match.
+    return ""
+
+
+def _string_literal(expression: str) -> str:
+    if re.fullmatch(r'"(?:\\.|[^"\\])*"', expression):
+        value = fold(expression, {})
+        return "" if value == "{unresolved}" else value
+    return ""
 
 
 def _line_of(text: str, pos: int) -> int:
@@ -628,12 +651,7 @@ def parse_java(path: str, text: str) -> FileFacts:
                 continue
             url = "/{dynamic}"
         if transport_verb in {"exchange", "execute"}:
-            http_method = re.fullmatch(
-                r"(?:org\.springframework\.http\.)?HttpMethod\."
-                r"(GET|HEAD|POST|PUT|PATCH|DELETE|OPTIONS|TRACE)",
-                mask_source(args[1]).strip() if len(args) > 1 else "",
-            )
-            method = http_method.group(1) if http_method else ""
+            method = _http_method(args[1] if len(args) > 1 else "", facts.imports)
         else:
             method = _REST_METHODS[transport_verb]
         rest_calls.add(m.end() - 1)
@@ -658,14 +676,37 @@ def parse_java(path: str, text: str) -> FileFacts:
             continue
         if masked.find("(", m.start(), m.end()) in rest_calls:
             continue
+        close = call_parens.get(m.end() - 1)
+        if close is None:
+            continue
+        args = split_expression(text[m.end() : close], ",")
+        url = _string_literal(args[0])
+        if len(args) == 3:
+            port, host_arg, path_arg = args
+            host, path = _string_literal(host_arg), _string_literal(path_arg)
+            url = ""
+            if (
+                re.fullmatch(r"[0-9]{1,5}", port)
+                and 0 < int(port) <= 65535
+                and host
+                and not re.search(r"[/@?#{}\s]", host)
+                and path.startswith("/")
+            ):
+                if ":" in host and not host.startswith("["):
+                    host = f"[{host}]"
+                # This overload supplies an authority. Client options choose the scheme.
+                url = f"//{host}:{port}{path}"
+        elif len(args) != 1 or not url:
+            continue
         facts.http_calls.append(
             HttpFact(
                 enclosing(m.start()),
                 _line_of(text, m.start()),
                 m.group(1).upper(),
-                m.group(2),
+                url,
                 "vertx-webclient",
                 m.group(1),
+                detail="" if url else "Vert.x HTTP authority or path could not be resolved",
             )
         )
     return facts

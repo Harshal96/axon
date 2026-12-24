@@ -1,4 +1,4 @@
-"""Extract source-visible functions, Express routes and Axios calls from JS/TS."""
+"""Extract source-visible functions, Express routes and HTTP calls from JS/TS."""
 
 from __future__ import annotations
 
@@ -11,6 +11,7 @@ from tree_sitter import Language, Node, Parser
 from axon.v1.facts import (
     CallFact,
     FileFacts,
+    HttpFact,
     IncludeFact,
     ParseDiagnostic,
     RouteFact,
@@ -30,6 +31,7 @@ from axon.v1.js_bindings import (
     unwrap,
 )
 from axon.v1.js_modules import record_exports, record_imported_call, record_imported_callback
+from axon.v1.sdk_catalog import url_shaped
 from axon.v1.source_languages import LANGUAGE_BY_SUFFIX
 
 _GRAMMARS = {
@@ -39,6 +41,7 @@ _GRAMMARS = {
 }
 _CLASSES = {"class_declaration", "class", "abstract_class_declaration"}
 _VERBS = {"get", "post", "put", "patch", "delete", "head", "options", "all"}
+_FETCH_METHODS = {"GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS", "TRACE", "CONNECT"}
 _MODULE = "<module>"
 
 
@@ -289,6 +292,55 @@ class _Express:
             )
 
 
+def _fetch_literal(node: Node | None) -> str:
+    node = unwrap(node)
+    if (
+        node
+        and node.type == "template_string"
+        and all(c.type == "string_fragment" for c in node.named_children)
+    ):
+        return source(node)[1:-1]
+    return literal(node) or ""
+
+
+def _fetch_method(options: Node | None) -> str:
+    if not options or options.type in {"null", "undefined"}:
+        return "GET"
+    if options.type != "object":
+        return "UNKNOWN"
+    # A spread, computed property or getter can change the request method.
+    for prop in reversed(options.named_children):
+        if prop.type == "comment":
+            continue
+        if prop.type == "shorthand_property_identifier":
+            if source(prop) == "method":
+                return "UNKNOWN"
+            continue
+        key = field(prop, "key")
+        if prop.type != "pair" or not key or key.type == "computed_property_name":
+            return "UNKNOWN"
+        if (literal(key) or source(key)) == "method":
+            method = _fetch_literal(field(prop, "value")).upper()
+            return method if method in _FETCH_METHODS else "UNKNOWN"
+    return "GET"
+
+
+def _fetch_call(call: Node, caller: str, bindings: JSBindings) -> HttpFact | None:
+    fn = unwrap(field(call, "function"))
+    receiver, name = member(fn)
+    if not bindings.unbound(fn, "fetch") and not (
+        name == "fetch"
+        and (bindings.unbound(receiver, "globalThis") or bindings.unbound(receiver, "window"))
+    ):
+        return None
+    args = arguments(call)
+    url = _fetch_literal(args[0]) if args else ""
+    if not url_shaped(url):
+        url = ""
+    method = _fetch_method(unwrap(args[1]) if len(args) > 1 else None) if url else "UNKNOWN"
+    return HttpFact(caller, call.start_point.row + 1, method, url, "fetch", source(fn))
+
+
 def _syntax_error(root: Node) -> ParseDiagnostic:
     node = root
     while not (node.is_error or node.is_missing):
@@ -327,7 +379,7 @@ def parse_javascript(path: str, text: str) -> FileFacts:
         express.record(call)
         if apollo.record_call(call, caller):
             module_calls |= caller == _MODULE
-        if fact := axios.extract(call, caller):
+        if fact := axios.extract(call, caller) or _fetch_call(call, caller, axios.bindings):
             facts.http_calls.append(fact)
         elif local := symbols.target(field(call, "function"), axios.bindings):
             facts.calls.append(CallFact(caller, local, call.start_point.row + 1))

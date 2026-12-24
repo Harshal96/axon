@@ -53,6 +53,29 @@ def _request_method(expr: str, package: str) -> str:
     return const.group(2).upper() if const and const.group(1) == package else ""
 
 
+def _http_url(expression: str) -> str:
+    result = ""
+    parts = split_expression(expression, "+")
+    for index, part in enumerate(parts):
+        literal = _string_literal(part)
+        if literal is not None:
+            result += literal
+            continue
+        # Only use a variable when its surrounding literals establish a path
+        # segment. Never use the prefix of an expression as the full URL.
+        following = _string_literal(parts[index + 1]) if index + 1 < len(parts) else "/"
+        if (
+            not result.endswith("/")
+            or not (result.startswith("/") or re.match(r"(?i)^https?://[^/?#{}]+/", result))
+            or not following
+            or not following.startswith(("/", "?", "#"))
+            or not re.fullmatch(r"[A-Za-z_]\w*", part)
+        ):
+            return ""
+        result += "{" + part + "}"
+    return result
+
+
 def parse_go(path: str, text: str) -> FileFacts:
     facts = FileFacts(path=path, language="go")
     masked = mask_source(text)
@@ -173,15 +196,16 @@ def parse_go(path: str, text: str) -> FileFacts:
             method = _request_method(args[url_arg - 1], package)
         if not args[url_arg]:
             continue
-        url = _string_literal(args[url_arg]) or "/{dynamic}"
+        url = _http_url(args[url_arg])
         facts.http_calls.append(
             HttpFact(
                 enclosing(m.start()),
                 _line_of(text, m.start()),
                 method,
-                url,
+                url or "/{dynamic}",
                 "net-http",
                 f"{package}.{name}",
+                detail="" if url else "HTTP URL expression could not be resolved",
             )
         )
     return facts

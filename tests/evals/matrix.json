@@ -35,6 +35,14 @@
     },
     {
       "language": "javascript",
+      "framework": "http-client"
+    },
+    {
+      "language": "typescript",
+      "framework": "http-client"
+    },
+    {
+      "language": "javascript",
       "framework": "express"
     },
     {
@@ -68,7 +76,9 @@
     "java-generated-okhttp",
     "java-generated-resttemplate",
     "java-generated-feign",
-    "python-settings-client-factory"
+    "python-settings-client-factory",
+    "javascript-http-client",
+    "typescript-http-client"
   ],
   "extraction_cases": [
     "python-drf-router-mounts",
