@@ -252,6 +252,7 @@ def resolve_repo_links(
             prefixes = declared_base_prefixes(fact, index, sm, repo_id, from_service)
             scopes = client_target_scopes(clients, repo_id) if clients else frozenset(prefixes)
             if unknown_method:
+                fact.method = "UNKNOWN"
                 candidates = []
                 operations = []
             elif clients:

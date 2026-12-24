@@ -81,7 +81,9 @@ def resolve_endpoint(
     ref = api_ref.strip()
     node = snap.nodes.get(ref)
     if node is not None and node.kind == NodeKind.API_ENDPOINT:
-        if (service and node.service_id != service) or (repo and node.repo_id != repo):
+        if repo and node.repo_id != repo:
+            raise ValueError(f"unknown API: {api_ref}")
+        if service and node.service_id != service:
             raise ValueError(f"API outside requested scope: {api_ref}")
         return node
     matches = [
