@@ -8,7 +8,7 @@ import React, { useEffect, useRef, useState } from "react";
 import {
   Bot, Boxes, ChevronRight, ChevronsUpDown, FolderGit2, GitPullRequest,
   Keyboard, Monitor, Moon, Palette, Plus, RefreshCw, ScanSearch,
-  Sun, Waypoints,
+  Network, Sun, Waypoints,
 } from "lucide-react";
 import { HUE_SWATCHES, hexToHue, hueToHex, swatchColor, type Theme } from "../../base/ui";
 export type { Theme };
@@ -168,6 +168,8 @@ export function Sidebar({ services, apis, repos, route, go, connected, collapsed
         })}
         </div>
         <div className="sgroup-h">EXPLORE</div>
+        <Item collapsed={collapsed} icon={<Network {...i16} />} label="Workspace graph"
+          on={route.kind === "workspace"} onClick={() => go({ kind: "workspace" })} />
         <Item collapsed={collapsed} icon={<ScanSearch {...i16} />} label="Function → APIs"
           on={route.kind === "function"} onClick={() => go({ kind: "function" })} />
         <Item collapsed={collapsed} icon={<GitPullRequest {...i16} />} label="PR impact"

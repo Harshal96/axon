@@ -3,9 +3,10 @@
 [![CI](https://github.com/Harshal96/axon/actions/workflows/ci.yml/badge.svg)](https://github.com/Harshal96/axon/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 
-**API-first code graph.** Axon indexes services by parsing code — no Bazel,
-no build system — and lets you explore one API at a time: its handler call
-graph, the APIs it calls, and who calls it. A natural-language ask endpoint
+**API-first code graph.** Axon parses source code to map API calls across
+indexed repositories. Start with the [workspace graph](#explore-the-workspace-graph)
+or open one API to inspect its handler, callers and downstream calls.
+A natural-language ask endpoint
 answers questions like "can this API be deprecated?" from graph evidence
 only, with citations. A GitHub Action reports which services and APIs a
 pull request affects.
@@ -169,7 +170,6 @@ uv run axon apis --server --repo-id finance
 uv run axon verify --repo-id orders
 uv run axon ask "Which APIs in orders::orders call finance::ledger?" --server
 uv run axon pr-impact --server --repo /checkouts/finance --repo-id finance --base origin/main
-uv run axon repo remove --repo-id finance
 ```
 
 The server indexes readable checkouts. Missing targets remain external with
@@ -179,6 +179,7 @@ or publish mutually dependent repositories together with
 `axon verify --repo-id orders` checks the caller's contract against the shared
 graph. Target updates replay retained callers and report previously resolved
 cross-repo links that lost their destinations.
+To remove the example later, run `uv run axon repo remove --repo-id finance`.
 Removal affects graph rows, never checkout files. Neo4j retains replay inputs
 across restart; the in-memory store starts empty after restart.
 
@@ -206,6 +207,39 @@ reindexed once; their counts do not establish fresh matching or complete coverag
 against current targets. Use `--server` for rollback or snapshot import while
 Axon is running. See [the migration/runbook](docs/v1.md#graph-schema-and-upgrades) and
 [local qualification evidence](docs/validation/multi-repo-support.md).
+
+### Explore the workspace graph
+
+1. Open **Explore → Workspace graph** at [/?view=workspace](http://127.0.0.1:5174/?view=workspace).
+   The map includes every repository indexed on this server, even those
+   with no known connections.
+2. Choose **Services** and select `finance::ledger` in the destination
+   column. Open **Include upstream APIs** to follow callers across
+   intermediate endpoints. Two services with the same name stay separate.
+3. Select an arrow to inspect the source API, caller location, destination
+   and matching rule. Open either endpoint to explore its request flow.
+   Calls from workers can have a source location without a known source API.
+
+The arrows represent static call sites. A missing connection can mean an
+unresolved target, a missing handler or incomplete source coverage.
+
+![Workspace graph with ten sample repositories and call-site evidence](docs/images/workspace-graph.png)
+
+### Connect a graph plugin
+
+The web UI, CLI and MCP adapter read the same
+[workspace graph format](docs/v1.md#workspace-graph). To get JSON or pass it
+to a local tool, run the following commands from the Axon checkout.
+
+```bash
+uv run axon workspace-graph --target-repo finance --target-service ledger --transitive
+uv run axon workspace-graph --plugin "$PWD/examples/graph-plugins/cross-repo.py"
+```
+
+The [example plugin](examples/graph-plugins/) counts cross-repository calls.
+Plugins can be written in any language. The CLI sends one JSON object to
+the executable you select. Run only trusted plugins, since they have your
+operating system permissions. The server never runs plugin code.
 
 ## Maintain a graph
 
@@ -315,7 +349,8 @@ For other repos, copy `examples/github-actions/axon-impact.yml` into
 ## MCP
 
 The separately packaged `axon-mcp/` adapter exposes the running Axon API to
-MCP clients over stdio: `axon_search`, `axon_services`, `axon_api_graph`,
+MCP clients over stdio. Tools include `axon_search`, `axon_services`, `axon_api_graph`,
+`axon_workspace_graph`,
 `axon_function_apis`, `axon_ask`, `axon_api_explain`, `axon_client_show`, and
 `axon_refs`. Maintenance prompts are read-only; configuration changes belong
 to the local CLI.

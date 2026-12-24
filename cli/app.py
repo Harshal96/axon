@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from pathlib import Path
+
 import anyio
 import typer
 from rich.console import Console
@@ -591,6 +593,69 @@ def doctor_cmd(
     if not report["ok"]:
         raise typer.Exit(1)
     console.print("Setup checks passed")
+
+
+@app.command("workspace-graph")
+def workspace_graph_cmd(
+    target_repo: str | None = typer.Option(None, "--target-repo"),
+    target_service: str | None = typer.Option(None, "--target-service"),
+    endpoint_id: str | None = typer.Option(None, "--endpoint-id", help="Full endpoint node ID"),
+    transitive: bool = typer.Option(False, "--transitive", help="Follow callers upstream"),
+    plugin: Path | None = typer.Option(
+        None, "--plugin", help="Absolute path to a trusted executable"
+    ),
+    api_url: str | None = typer.Option(None, "--api-url"),
+) -> None:
+    """Export the workspace or a target's incoming calls as JSON, optionally to a local plugin."""
+    import json
+    import os
+    import subprocess
+
+    if any(v is not None and not v.strip() for v in (target_repo, target_service, endpoint_id)):
+        raise typer.BadParameter("target values cannot be empty")
+    if target_service and not target_repo:
+        raise typer.BadParameter("--target-service requires --target-repo")
+    if endpoint_id and target_repo:
+        raise typer.BadParameter("--endpoint-id cannot be combined with --target-repo")
+    if transitive and not (target_repo or endpoint_id):
+        raise typer.BadParameter("--transitive requires --target-repo or --endpoint-id")
+    if plugin is not None and not (
+        plugin.is_absolute() and plugin.is_file() and os.access(plugin, os.X_OK)
+    ):
+        raise typer.BadParameter("--plugin requires an absolute path to an executable file")
+
+    client = _client_or_exit(api_url)
+    try:
+        graph = client.workspace_graph(
+            target_repo=target_repo,
+            target_service=target_service,
+            endpoint_id=endpoint_id,
+            transitive=transitive,
+        )
+    except (ApiError, ValueError) as exc:
+        typer.echo(str(exc), err=True)
+        raise typer.Exit(1) from exc
+    finally:
+        client.close()
+
+    if plugin is None:
+        typer.echo(json.dumps(graph))
+        return
+
+    version = graph.get("format_version")
+    if type(version) is not int or version != 1:
+        typer.echo("Unsupported workspace graph format. Expected format_version 1.", err=True)
+        raise typer.Exit(1)
+    try:
+        # No shell or inherited tokens. Only the caller can select an executable.
+        result = subprocess.run(
+            [plugin], input=json.dumps(graph).encode(), env={"PATH": os.defpath}, cwd=plugin.parent
+        )
+    except OSError as exc:
+        typer.echo(f"Cannot start plugin: {exc}", err=True)
+        raise typer.Exit(1) from exc
+    code = result.returncode
+    raise typer.Exit(code if code >= 0 else 128 - code)
 
 
 @app.command("index-batch")

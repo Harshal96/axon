@@ -100,6 +100,26 @@ class ApiClient:
     def list_apis(self, repo_id: str = "") -> list[dict[str, Any]]:
         return list(self._request("GET", "/api/v1/apis", params={"repo": repo_id}).get("data", []))
 
+    def workspace_graph(
+        self,
+        *,
+        target_repo: str | None = None,
+        target_service: str | None = None,
+        endpoint_id: str | None = None,
+        transitive: bool = False,
+    ) -> dict[str, Any]:
+        params = {
+            "target_repo": target_repo,
+            "target_service": target_service,
+            "endpoint_id": endpoint_id,
+            "transitive": "true" if transitive else None,
+        }
+        return self._request(
+            "GET",
+            "/api/v1/workspace-graph",
+            params={key: value for key, value in params.items() if value is not None},
+        )
+
     def graph_impact(
         self, repo_id: str, changed_files: list[str], expected_commit: str = ""
     ) -> dict[str, Any]:

@@ -262,3 +262,49 @@ button.chip.cite:hover{color:var(--tx);border-color:var(--tx-3)}
   .ask-api { flex-wrap: wrap; row-gap: var(--sp-1); }
   .ask-service { flex-basis: 100%; overflow-wrap: anywhere; }
 }
+
+/* Workspace graph. The two node columns share their row order, so calls
+   within a group read horizontally and cross-group calls change rows. */
+.workspace-page{container-type:inline-size}
+.workspace-body{display:grid;gap:var(--sp-3);padding-top:var(--sp-3);grid-template-columns:minmax(0,1fr)}
+.workspace-limits,.workspace-evidence{font-size:var(--fs-sm);overflow-wrap:anywhere}
+.workspace-limits summary,.workspace-site summary{cursor:pointer;color:var(--tx-2)}
+.workspace-limits p{margin-top:var(--sp-1);color:var(--tx-2)}
+.workspace-shell{display:grid;grid-template-columns:minmax(0,1fr) clamp(300px,31%,400px);
+  gap:var(--sp-3);min-height:360px;height:max(420px,calc(100dvh - 260px))}
+.workspace-flow{display:flex;flex-direction:column;min-width:0;min-height:0;
+  border:1px solid var(--line);border-radius:var(--r-m)}
+.workspace-bar{display:flex;align-items:center;gap:var(--sp-2);padding:var(--sp-2) var(--sp-3);
+  font-size:var(--fs-sm);background:var(--bg-2);border-radius:var(--r-m) var(--r-m) 0 0}
+.workspace-scroll{overflow:auto;padding:var(--sp-3);min-height:0;flex:1}
+.workspace-grid{display:grid;grid-template-columns:34% 32% 34%;min-width:430px}
+.workspace-column{display:grid;min-width:0;align-items:center;align-content:start}
+.workspace-node{display:grid;grid-template-columns:minmax(0,1fr) auto;column-gap:var(--sp-1);
+  align-items:center;text-align:left;border-radius:var(--r-s);background:var(--bg-2);
+  border:1px solid var(--line);padding:0 var(--sp-2);height:min(48px,calc(100% - 4px));line-height:1.22}
+.workspace-name,.workspace-meta{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.workspace-name{font-size:var(--fs-md);font-weight:var(--fw-semibold)}
+.workspace-count{grid-area:1 / 2 / 3 / 3;font-size:var(--fs-sm);color:var(--tx-2)}
+.workspace-meta{font-size:var(--fs-xs);color:var(--tx-2)}
+.workspace-node.external .workspace-name{color:var(--info)}
+.workspace-node.unresolved,.workspace-node.unowned{border-style:dashed}
+.workspace-node.unresolved .workspace-name,.workspace-meta strong{color:var(--risk)}
+.workspace-node:hover,.workspace-node:focus-visible{border-color:var(--tx-2);color:var(--tx)}
+.workspace-node.selected{border-color:var(--accent);background:color-mix(in srgb,var(--accent) 9%,var(--bg-2))}
+.workspace-edge{cursor:pointer}
+.workspace-edge.faint{opacity:.18}
+.workspace-edge:hover,.workspace-edge:focus-visible{opacity:1}
+.workspace-edge:hover .gedge-base,.workspace-edge:focus-visible .gedge-base{stroke:var(--tx);stroke-width:3}
+.workspace-evidence.inspector{width:100%;min-width:0;animation:none}
+.workspace-actions{margin-top:var(--sp-2)}
+.workspace-site{border-top:1px solid var(--line);padding:var(--sp-3) 0;
+  display:flex;flex-direction:column;align-items:flex-start;gap:var(--sp-1)}
+.workspace-site>*{max-width:100%}
+.workspace-link{display:flex;flex-direction:column;text-align:left;color:var(--tx);overflow-wrap:anywhere}
+.workspace-link:hover,.workspace-link:focus-visible{color:var(--accent)}
+.workspace-location{margin-block:var(--sp-2);color:var(--tx-2);font-size:var(--fs-xs)}
+@container (max-width:830px){
+  .workspace-shell{grid-template-columns:minmax(0,1fr);height:auto;grid-template-rows:auto auto}
+  .workspace-flow{max-height:55dvh}
+  .workspace-evidence.inspector{max-height:70dvh}
+}

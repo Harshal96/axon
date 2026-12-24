@@ -20,7 +20,7 @@ import { evidenceLabel } from "@base/utils";
 
 type FlowTone = "call" | "code" | "meta";
 
-function FlowEdge({ id, d, tone, animate, packets = 1, label, inferred = false }: {
+export function FlowEdge({ id, d, tone, animate, packets = 1, label, inferred = false }: {
   id: string; d: string; tone: FlowTone; animate: boolean;
   packets?: number; label?: string; inferred?: boolean;
 }) {
@@ -42,6 +42,13 @@ function FlowEdge({ id, d, tone, animate, packets = 1, label, inferred = false }
   );
 }
 
+export function FlowArrow() {
+  return <marker id="flow-arrow" viewBox="0 0 10 10" refX="9" refY="5"
+        markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+        <path d="M 0 1 L 10 5 L 0 9 z" style={{ fill: "var(--tx-3)" }} />
+      </marker>;
+}
+
 /* Shared defs: the flow arrowhead, plus one node clip. The clip is in
    the referencing node's local space (each node <g> is translated to
    its box), so a single 0,0 rect clips every node's text to its box —
@@ -52,10 +59,7 @@ function GraphDefs({ clipId, w, h, rx }: {
 }) {
   return (
     <defs>
-      <marker id="flow-arrow" viewBox="0 0 10 10" refX="9" refY="5"
-        markerWidth="7" markerHeight="7" orient="auto-start-reverse">
-        <path d="M 0 1 L 10 5 L 0 9 z" style={{ fill: "var(--tx-3)" }} />
-      </marker>
+      <FlowArrow />
       <clipPath id={clipId}>
         <rect x={1} y={1} width={w - 2} height={h - 2} rx={rx} />
       </clipPath>
@@ -63,7 +67,7 @@ function GraphDefs({ clipId, w, h, rx }: {
   );
 }
 
-function FlowToggle({ animate, setAnimate, reduced }: {
+export function FlowToggle({ animate, setAnimate, reduced }: {
   animate: boolean; setAnimate: (v: boolean) => void; reduced: boolean;
 }) {
   return (

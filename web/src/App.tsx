@@ -19,6 +19,7 @@ import { ServicesPage } from "./pages/ServicesPage";
 import { ServicePage } from "./pages/ServicePage";
 import { ApisPage } from "./pages/ApisPage";
 import { ApiPage } from "./pages/ApiPage";
+import { WorkspacePage } from "./pages/WorkspacePage";
 import { AskPage } from "./pages/AskPage";
 import { FunctionsPage } from "./pages/FunctionsPage";
 import { ImpactPage, OnboardPage } from "./pages/ToolsPages";
@@ -59,11 +60,11 @@ export function App(): React.ReactElement {
   }, [tick]);
 
   const bump = useCallback(() => setTick((t) => t + 1), []);
-  const go = useCallback((next: Route) => {
+  const go = useCallback((next: Route, replace = false) => {
     const resolved = resolveRoute(next, route, services, apis);
     const url = routeUrl(resolved);
     if (url !== window.location.pathname + window.location.search)
-      window.history.pushState(null, "", url);
+      window.history[replace ? "replaceState" : "pushState"](null, "", url);
     setRoute(resolved);
   }, [route, services, apis]);
   useEffect(() => {
@@ -103,6 +104,7 @@ export function App(): React.ReactElement {
           run: () => go({ kind: "api", id: a.id }) })) },
       { name: "Navigation", items: [
         { icon: palIcons.agent, name: "Go to Ask Axon", kbd: "G A", run: () => go({ kind: "ask" }) },
+        { icon: palIcons.project, name: "Go to Workspace graph", run: () => go({ kind: "workspace" }) },
         { icon: palIcons.project, name: "Go to Services", kbd: "G S", run: () => go({ kind: "services" }) },
         { icon: palIcons.project, name: "Go to API catalog", kbd: "G C", run: () => go({ kind: "apis" }) },
         { icon: palIcons.search, name: "Go to Function → APIs", run: () => go({ kind: "function" }) },
@@ -131,6 +133,9 @@ export function App(): React.ReactElement {
     const ep = apis.find((a) => a.id === route.id);
     crumb = [ws, "APIs", ep ? nodeLabel(ep) : "API"];
     body = <ApiPage key={route.id} repo={route.repo} id={route.id} refresh={tick} openApi={openApi} go={go} />;
+  } else if (route.kind === "workspace") {
+    crumb = ["Axon", "Workspace graph"];
+    body = <WorkspacePage route={route} refresh={tick} go={go} />;
   } else if (route.kind === "ask") {
     crumb = [ws, "Ask Axon"];
     body = <AskPage key={route.q ?? "ask"} initial={route.q ?? ""}

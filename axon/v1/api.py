@@ -8,7 +8,7 @@ import json
 import logging
 import threading
 from pathlib import Path
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, HTTPException, Query, Request
 from fastapi.responses import JSONResponse
@@ -44,6 +44,7 @@ from axon.v1.onboard import ScanCancelled, scan_repo
 from axon.v1.revision import resolve_index_commit
 from axon.v1.servicemap import load_service_map
 from axon.v1.store import GraphStore
+from axon.v1.workspace import WorkspaceGraph, WorkspaceQuery, workspace_graph
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
@@ -185,6 +186,21 @@ def import_graph(request: Request, body: GraphSnapshot) -> dict[str, Any]:
 @router.get("/repos")
 def list_repos(request: Request) -> list[dict[str, Any]]:
     return [_node_dict(n) for n in _snap(request).by_kind(NodeKind.REPO)]
+
+
+@router.get("/workspace-graph")
+def get_workspace_graph(
+    request: Request,
+    query: Annotated[WorkspaceQuery, Query()],
+) -> WorkspaceGraph:
+    """Read one publication, optionally limited to callers of an exact destination."""
+    snap = _snap(request)
+    try:
+        return workspace_graph(snap, query)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
 
 
 @router.delete("/repos/{repo_id:path}")

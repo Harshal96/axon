@@ -4,9 +4,9 @@ from axon_mcp.server import list_tools
 @pytest.mark.asyncio
 async def test_server_list_tools():
     tools = await list_tools()
-    assert len(tools) == 8
+    assert len(tools) == 9
     assert {t.name for t in tools} == {
-        "axon_search", "axon_services", "axon_api_graph",
+        "axon_search", "axon_services", "axon_api_graph", "axon_workspace_graph",
         "axon_function_apis", "axon_ask", "axon_api_explain", "axon_client_show", "axon_refs",
     }
 

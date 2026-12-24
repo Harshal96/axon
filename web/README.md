@@ -12,8 +12,8 @@ web/
     types.ts        shared DOMAIN data model (mirrors /api/v1 shapes)
     ui.ts           Tone, Theme light/dark/system/colour + hue
     utils.ts hooks.ts
-    layout.ts catalog.ts
-                    pure per-API graph layout + catalog derivations (node --test)
+    layout.ts catalog.ts workspace.ts
+                    pure graph layout and catalog derivations (node --test)
   components/   copied from Arc UI/components (import from "@components")
     primitives/     Button, Chip, PillTabs, Segmented · Page, PageHeader,
                     Section, Card, Stat, EmptyState, MultiSelect
@@ -23,7 +23,7 @@ web/
                     catalog pieces (ApiTable, MethodChip)
   src/          the app (Arc's platform/ equivalent)
     App.tsx         router + theme/connection/catalogue state
-    pages/          ServicesPage, ServicePage, ApisPage,
+    pages/          WorkspacePage, ServicesPage, ServicePage, ApisPage,
                     ApiPage, AskPage, FunctionsPage, ToolsPages, IndexCard
     lib/            live-client.ts (/api/v1 client), demo-client.ts +
                     demo.ts (fixture dataset, demo build only)
@@ -110,7 +110,7 @@ query parameters:
   `api` is the full endpoint node ID returned by `/api/v1/apis`; navigation
   encodes it with `URLSearchParams` and includes its owning service.
 - `/repos/sample?view=apis&service=items` opens a service-filtered API catalog.
-- `view=services|ask|function|impact|onboard` opens another page; Ask and
+- `view=services|workspace|ask|function|impact|onboard` opens another page; Ask and
   Function links can also contain `q`.
 
 The repository switcher changes scope; All repositories returns to `/`.
@@ -124,6 +124,30 @@ The API page loads detail and graph together from one committed publication.
 
 Framework-inferred call edges retain their evidence rule and use dashed base strokes,
 including when motion is paused or reduced. Hover titles identify the inference rule.
+
+## Workspace graph
+
+Open **Explore → Workspace graph** or `/?view=workspace` to see all indexed
+repositories in one publication, including projects with no known calls.
+Switch to **Services** to split repositories into their services. Left
+cards show outgoing calls and right cards show incoming calls. A horizontal
+arrow connects two APIs within the same group. External SDK providers and
+unresolved destinations have separate cards.
+
+Select a destination to see its callers, or select an arrow to inspect a
+particular direction. Each static site counts once per group pair, including
+when several API handlers reach the same helper. Expand the additional
+source APIs to inspect all of them. Select an endpoint to open its request
+flow or a caller to open the function. The displayed confidence and rule
+apply to the final call site. The **Include upstream APIs** option walks
+backwards through the selected calls by exact API ID. Search narrows direct
+matches first, then upstream traversal adds the callers of those matches.
+
+`GET /api/v1/workspace-graph` supplies all nodes and calls in one read.
+Refresh fetches the latest publication. Links preserve search (`q`),
+grouping (`group=service`), selected group IDs (`from`, `to`) and
+`upstream=true`. Missing calls remain unknown, particularly for partial
+or unsound repositories. The graph reports static evidence only.
 
 ## Functions → APIs
 

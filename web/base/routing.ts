@@ -11,6 +11,12 @@ export function parseRoute(location: Pick<URL, "pathname" | "search">): Route {
   const id = params.get("api") || "";
   if (id) return { kind: "api", ...scope, id, ...(service ? { service } : {}) };
   const view = params.get("view");
+  if (view === "workspace") {
+    const from = params.get("from"), to = params.get("to"), q = params.get("q");
+    return { kind: view, ...(params.get("group") === "service" ? { group: "service" as const } : {}),
+      ...(from ? { from } : {}), ...(to ? { to } : {}), ...(q ? { q } : {}),
+      ...(to && params.get("upstream") === "true" ? { upstream: true } : {}) };
+  }
   if (view === "function") {
     const sort = params.get("sort");
     const used = params.getAll("used"), defined = params.getAll("defined"), kinds = params.getAll("kind");
@@ -45,7 +51,13 @@ export function routeUrl(route: Route): string {
     if (route.service) { params.set("view", "apis"); params.set("service", route.service); }
   } else {
     params.set("view", route.kind);
-    if ((route.kind === "ask" || route.kind === "function") && route.q) params.set("q", route.q);
+    if ((route.kind === "ask" || route.kind === "function" || route.kind === "workspace") && route.q) params.set("q", route.q);
+  }
+  if (route.kind === "workspace") {
+    if (route.group) params.set("group", route.group);
+    if (route.from) params.set("from", route.from);
+    if (route.to) params.set("to", route.to);
+    if (route.upstream && route.to) params.set("upstream", "true");
   }
   if (route.kind === "function") {
     for (const v of route.used ?? []) params.append("used", v);
@@ -65,6 +77,8 @@ export function routeUrl(route: Route): string {
 export function resolveRoute(next: Route, current: Route,
   services: Pick<GNode, "repo_id" | "service_id">[],
   apis: Pick<GNode, "id" | "repo_id" | "service_id">[]): Route {
+  // Workspace selection must also show callers outside the current catalog.
+  if (next.kind === "workspace") return next;
   let repo = next.repo ?? current.repo;
   if (next.kind === "api") {
     const endpoint = apis.find(a => a.id === next.id);

@@ -4,7 +4,7 @@
 import type {
   ApiGraph, ApiView, AskResponse, CorrectionBody, CorrectionPreview, GNode,
   ImpactResult, IndexJobStatus, OnboardReport,
-  FunctionDetail, FunctionQuery, FunctionsPage,
+  FunctionDetail, FunctionQuery, FunctionsPage, WorkspaceGraph,
 } from "../../base/types.ts";
 
 import { functionQueryParams } from "../../base/functions.ts";
@@ -52,6 +52,10 @@ export async function fetchApis(service = "", q = "", repo = ""): Promise<GNode[
   if (repo) p.set("repo", repo);
   if (q) p.set("q", q);
   return req<GNode[]>(`/api/v1/apis?${p.toString()}`);
+}
+
+export async function fetchWorkspace(): Promise<WorkspaceGraph> {
+  return req("/api/v1/workspace-graph");
 }
 
 export async function fetchGraph(endpointId: string): Promise<ApiGraph> {

@@ -36,6 +36,41 @@ export interface CallSite extends Omit<GEdge, "sites"> {
   candidate_nodes?: GNode[];
 }
 
+export interface WorkspaceNode {
+  id: string;
+  kind: "repo" | "service" | "api" | "external" | "unresolved";
+  label: string;
+  repo_id: string;
+  service_id: string;
+  provider: string;
+  graph_status: string;
+  file_degraded?: number | null;
+  handled: boolean;
+  handlers?: { id: string; file: string; line: number; end_line: number }[];
+}
+
+export interface WorkspaceCall {
+  source_ids: string[];
+  target_id: string;
+  caller_id: string;
+  caller: string;
+  repo_id: string;
+  service_id: string;
+  file: string;
+  line: number;
+  column?: number;
+  rule: string;
+  confidence: string;
+  pinned_legacy?: boolean;
+}
+
+export interface WorkspaceGraph {
+  publication_id: string;
+  nodes: WorkspaceNode[];
+  calls: WorkspaceCall[];
+  limitations: string[];
+}
+
 export interface ApiGraph {
   publication_id?: string;
   truncated?: boolean;
@@ -163,6 +198,7 @@ export interface OnboardReport {
 export type Effort = "low" | "medium" | "high" | "max";
 
 export type Route = { repo?: string } & (
+  | { kind: "workspace"; group?: "service"; from?: string; to?: string; upstream?: boolean; q?: string }
   | { kind: "services" }
   | { kind: "service"; id: string }
   | { kind: "apis"; service?: string }
