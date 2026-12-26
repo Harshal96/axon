@@ -1,38 +1,29 @@
 import { useState } from "react";
-import { Card } from "@components";
+import { Button, Card, FieldRow, StatusMessage, TextInput, useAction } from "@arc-ui/react";
 import * as api from "@client";
 
-/** "Index a repo on the server" card (main build only; indexing needs
-    the live API, so the demo build drops this card at build time). */
-export function IndexCard({ bump }: { bump: () => void }) {
-  const [repoPath, setRepoPath] = useState("");
-  const [msg, setMsg] = useState("");
+/** Indexes a repository on the server. The demo has no server and leaves the card out. */
+export function IndexCard({ onIndexed }: { onIndexed: () => void }) {
+  const [path, setPath] = useState("");
+  const { run, busy, error, notice } = useAction();
   if (__AXON_DEMO__) return null;
-  const doIndex = async (): Promise<void> => {
-    setMsg("Indexing…");
-    try {
-      const r = await api.indexRepo(repoPath);
-      setMsg(`Indexed ${r.repo}: ${r.nodes} nodes, ${r.edges} edges, `
-        + `${r.unresolved.length} unresolved.`);
-      bump();
-    } catch (e) {
-      setMsg(`Index failed: ${String(e)}`);
-    }
-  };
+
+  const index = () => run(async () => {
+    const result = await api.indexRepo(path);
+    onIndexed();
+    return result;
+  }, ({ repo, nodes, edges, unresolved }) =>
+    `Indexed ${repo}: ${nodes} nodes, ${edges} edges, ${unresolved.length} unresolved.`);
   return (
     <Card>
-      <label className="lab" htmlFor="repo-path">
-        Index a repo on the server (needs axon.yaml)
-      </label>
-      <div className="row">
-        <input id="repo-path" className="field grow" placeholder="/path/to/repo"
-          value={repoPath} onChange={(e) => setRepoPath(e.target.value)}
-          onKeyDown={(e) => { if (e.key === "Enter" && repoPath) void doIndex(); }} />
-        <button className="btn primary" disabled={!repoPath} onClick={() => void doIndex()}>
-          Index
-        </button>
-      </div>
-      {msg && <p className="f-hint">{msg}</p>}
+      <form onSubmit={(event) => { event.preventDefault(); void index(); }}>
+        <FieldRow>
+          <TextInput label="Index a repo on the server (needs axon.yaml)" placeholder="/path/to/repo"
+            value={path} onChange={(event) => setPath(event.target.value)} />
+          <Button type="submit" variant="primary" disabled={!path} busy={busy}>Index</Button>
+        </FieldRow>
+        <StatusMessage busy={busy} busyLabel="Indexing…" notice={notice} error={error && `Index failed: ${error}`} />
+      </form>
     </Card>
   );
 }

@@ -1,33 +1,38 @@
 # Axon Web — service & API catalog
 
-The dashboard is a copy of Arc's `UI/` (see `../../arc/UI/README.md`),
-adapted to Axon's domain: same design system, same chrome, no
-component packs.
+The dashboard is a React app on the Arc UI library, `@arc-ui/react`. Tokens,
+theme, shell, forms, tables, dialogs and the chat parts come from the library.
+This folder holds what is about Axon.
+
+The library is not open source, so git ignores its package file. Put it into
+`vendor/` before `npm ci`, under the name that `package.json` gives.
 
 ```
 web/
-  base/         design system foundations — copied from Arc UI/base
-    tokens.css      colour / spacing / type / radius / shadow / z tokens (+ reset)
-    primitives.css  primitive classes: buttons, forms, cards, sidebar chrome
-    types.ts        shared DOMAIN data model (mirrors /api/v1 shapes)
-    ui.ts           Tone, Theme light/dark/system/colour + hue
-    utils.ts hooks.ts
-    layout.ts catalog.ts consumed.ts
-                    pure per-API graph layout + catalog derivations (node --test)
-  components/   copied from Arc UI/components (import from "@components")
-    primitives/     Button, Chip, PillTabs, Segmented · Page, PageHeader,
-                    Section, Card, Stat, EmptyState, MultiSelect
-    data/           Spark, Ring, AreaChart (hand-rolled SVG)
-    nav/            Sidebar, TopBar, Palette (⌘K)
-    domain/         EgoGraph (animated per-API call flow),
-                    catalog pieces (ApiTable, MethodChip)
-  src/          the app (Arc's platform/ equivalent)
-    App.tsx         router + theme/connection/catalogue state
+  vendor/       the library as a package file (package.json points to it)
+  base/         pure domain modules
+    types.ts        data model (mirrors /api/v1 shapes)
+    routing.ts      the address of every page
+    layout.ts catalog.ts consumed.ts functions.ts utils.ts
+                    graph layout, catalog derivations, evidence labels
+  components/   Axon's own components (import from "@components")
+    nav/            pages.ts (names, icons, shortcuts), navigation.ts
+                    (useNavigation), AppSidebar
+    domain/         EgoGraph (animated per-API call flow) with its
+                    inspector, AskResultGraph, FunctionTable,
+                    FunctionInspector, ApiTable, MethodChip
+  src/          the app
+    main.tsx        library styles, theme, app.css
+    App.tsx         address, catalog data, shell, shortcuts
+    Palette.tsx     commands (⌘K)
+    app.css         the graph drawings and a few rules for Axon's tables
     pages/          ServicesPage, ServicePage, ApisPage, ConsumedPage,
-                    ApiPage, AskPage, FunctionsPage, ToolsPages, IndexCard
+                    ApiPage, FixApi, AskPage, FunctionsPage, ToolsPages,
+                    IndexCard
     lib/            live-client.ts (/api/v1 client), demo-client.ts +
-                    demo.ts (fixture dataset, demo build only)
-  tests/        node --test suites over base/*.ts pure modules
+                    demo.ts + demo-functions.ts (fixture dataset, demo
+                    build only), pure helpers of Ask and of corrections
+  tests/        node --test suites over the pure modules
 ```
 
 ## Run
@@ -61,10 +66,14 @@ The data source is chosen at build time via the `@client` alias in
 the few demo-only labels so they are removed from the main build at
 bundle time.
 
-## Rules (inherited from Arc)
+## Rules
 
-- Tokens first; classes before inline styles; primitives before
-  bespoke markup. App/component code imports `@base` / `@components`.
+- Look for a part in `@arc-ui/react` before you write one, and import it
+  from there directly. `components/` only holds what knows Axon's data.
+- `src/app.css` has the drawings of the graph and a few rules for Axon's
+  tables, written with the library's tokens. It does not change library parts.
+- App and component code imports its own modules through `@base` and
+  `@components`.
 - `src/lib/*.ts` and `base/*.ts` pure modules use relative imports
   only — `node --test` loads them directly.
 - Pages and `App.tsx` import the data source as `@client`, never
@@ -77,10 +86,21 @@ bundle time.
   packets on call edges. Motion honours `prefers-reduced-motion`,
   and every graph has a Play/Pause control.
 
+## Update the library
+
+The repository of the library has a command that replaces the package file
+and renews the checksum in `package-lock.json`:
+
+```bash
+npm run vendor -- <path to axon>/web
+```
+
+Do not copy the file by hand. `npm ci` fails when the checksum is old.
+
 ## Large catalogs and API graphs
 
-API tables show 100 rows per page. The catalog shows up to 20 service pills,
-with remaining services available in a selector. Graph layout classifies nodes
+API tables show 100 rows per page. The catalog links up to 20 services, with
+remaining services available in a selector. Graph layout classifies nodes
 in one edge pass and wraps each logical column after 12 cards; handler closures
 are ordered breadth first. Initial framing centers the selected API at a readable
 zoom, so large graphs may need panning. Internal leaf helpers are hidden by
@@ -155,14 +175,13 @@ The Functions page opens with 50 ranked symbols per page. Usage is static reach
 from indexed API handlers (CALLS depth ≤ 12), ordered by services, APIs, direct
 callers and name. It provides faceted Used in, Defined in and Kind multi-selects,
 handler hiding, same-name grouping and an unreached view with static-analysis
-blind spots. Selecting a row opens API path and direct-caller evidence in the
-existing inspector shell. API links open the corresponding API graph.
+blind spots. Selecting a row opens API path and direct-caller evidence in an
+inspector beside the table. API links open the corresponding API graph.
 
 Function URLs retain `q`, repeated `used`, `defined` and `kind`, `sort`, and `fn`.
 Display controls use `hide_handlers=false`, `unreached=true`, `group=true`, and
 `offset`; the repository remains in `/repos/<repo-id>`. Refresh and Back/Forward
-restore this state. `MultiSelect` is exported through `@components` and supports
-search, checkbox-style selection, arrow keys, Space, Home/End and Escape.
+restore this state.
 Definition links require a recorded source checkout root and open in VS Code;
 older snapshots still expose a copyable definition location.
 
@@ -174,7 +193,7 @@ fresh indexes record the checkout root for the local editor link.
 ## Ask page
 
 Ask renders one plain summary, then compact endpoint relationship rows. Source
-and target buttons open their API graphs; the muted file/line opens the caller
+and target link to their API graphs; the muted file/line links to the caller
 function. More than eight rows expand with “Show all”. Older responses fall back
 to left-aligned citation rows. Static-analysis blind spots have a disclosure,
 initially open for answers without rows. Interpretation, engine and elapsed query
@@ -186,16 +205,17 @@ at a time). Tier 1 renders instantly from the answer rows already on the page �
 no fetch — mirrors the first-eight/“Show all” state, highlights rows for a
 selected node, and aggregates to service→service with counts above 24 nodes
 or 40 edges. Citation-only answers invent no edges; they offer per-API
-drill-down only. “View full graph” on one endpoint lazily fetches its existing
-`/graph` ego graph once (cached per answer, inline retry on failure) into the
-same slot in embedded `EgoGraph` mode; the list stays intact on error.
+drill-down only. “View full graph” on one endpoint fetches its ego graph once
+(cached per answer, with a way to try again after a failure) and shows it in the
+same slot; the list stays intact on error.
 `src/lib/ask-graph.ts` holds the pure row→graph derivation with Node tests.
 
-The empty state contains three text prompts and inline Skills. Once a chat starts,
-the extra footer and Skills disappear. Thinking shows actual elapsed request time,
-without simulated progress steps. Voice input is shown only with browser speech
-recognition support. Native buttons/disclosures preserve keyboard access and
-focus indicators; streaming and automatic scrolling respect reduced motion.
+An empty conversation names what Axon can answer and offers three prompts. The
+composer stays below the conversation. Thinking shows actual elapsed request time,
+without simulated progress steps, and a failed question can be asked again. Voice
+input is shown only with browser speech recognition support. Native
+buttons/disclosures preserve keyboard access and focus indicators; streaming and
+automatic scrolling respect reduced motion.
 `src/lib/ask-format.ts` contains pure formatting helpers with Node tests.
 
 Manual correction evidence in graph hover titles and function paths displays

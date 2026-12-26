@@ -216,3 +216,6 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+# The Arc UI library is not open source, and this repository is public. See web/README.md.
+web/vendor/*.tgz

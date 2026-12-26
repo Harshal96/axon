@@ -31,6 +31,11 @@
   Ask evals score complex questions by executed evidence, pin repair
   recovery, and label the expected route per case.
 
+- Web: build the dashboard on the Arc UI library (`@arc-ui/react`, a package
+  file in `web/vendor/`) in place of a copy of its tokens and components. Pages
+  fit on phones and have their own tab titles, `?` lists the keyboard shortcuts,
+  a failed request says why and can be tried again, and the sidebar stays folded
+  after a reload.
 - Open another API's page straight from a request-flow graph: non-centre API
   cards get an open button, and the node inspector Info tab gets the same
   action. Single click still selects and inspects.

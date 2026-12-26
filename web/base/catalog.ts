@@ -48,18 +48,6 @@ export function serviceRows(services: GNode[], apis: GNode[]): ServiceRow[] {
   }).sort((a, b) => a.service.service_id.localeCompare(b.service.service_id));
 }
 
-/** HTTP method -> meaning tone class (chip). Unknown methods stay neutral. */
-export function methodTone(method: string): string {
-  switch ((method || "").toUpperCase()) {
-    case "GET": return "tone-info";
-    case "POST": return "tone-ok";
-    case "PUT":
-    case "PATCH": return "tone-risk";
-    case "DELETE": return "tone-off";
-    default: return "";
-  }
-}
-
 /** Partition one sorted catalog so overflow cannot omit or repeat services. */
 export function serviceFilterGroups(services: GNode[], apis: GNode[]) {
   const rows = serviceRows(services, apis);
