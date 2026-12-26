@@ -7,7 +7,6 @@ from collections import defaultdict
 from copy import copy
 from dataclasses import dataclass
 from typing import TypedDict
-from urllib.parse import urlsplit
 
 from graphql import (
     BooleanValueNode,
@@ -37,8 +36,8 @@ from graphql.language import SKIP, VisitorAction
 
 from axon.v1.graph import GraphSnapshot
 from axon.v1.graphql_inputs import InvocationInput
+from axon.v1.graphql_routing import ProviderIndex, resolve_routes
 from axon.v1.graphql_schema import ProviderSchema
-from axon.v1.linker import declared_base_targets
 from axon.v1.models import (
     Confidence,
     EdgeKind,
@@ -49,7 +48,7 @@ from axon.v1.models import (
     graphql_external_node_id,
 )
 from axon.v1.parse_graphql import document_ast, error_positions, source_position
-from axon.v1.servicemap import ServiceMap, owner_of
+from axon.v1.servicemap import ServiceMap
 
 _MAX_DEPTH = 48
 _MAX_SELECTIONS = 2048
@@ -70,7 +69,12 @@ def _at(node: Node, message: str) -> str:
 def _invalid(error: GraphQLError) -> _Unresolved:
     positions = error_positions(error)
     where = ", ".join(f"{path}:{line}:{column}" for path, line, column in positions)
-    return _Unresolved("invalid-document", f"{where}: {error.message}" if where else error.message)
+    # graphql-core may reproduce an entire argument literal in type errors.
+    # Keep its source position while avoiding copying values into diagnostics.
+    message = error.message
+    if any(node.kind.endswith("_value") for node in (error.nodes or ())):
+        message = "Invalid GraphQL argument or variable value."
+    return _Unresolved("invalid-document", f"{where}: {message}" if where else message)
 
 
 class _VariableUses(Visitor):
@@ -339,27 +343,6 @@ def _root_fields(
     return {name: [sites[p] for p in sorted(sites)] for name, sites in found.items()}
 
 
-def _targets(
-    call: InvocationInput, sm: ServiceMap, repo_id: str, providers: dict[str, ProviderSchema]
-) -> list[ProviderSchema]:
-    try:
-        url = urlsplit(call.uri)
-    except ValueError:
-        return []
-    if url.scheme not in {"http", "https"} or not url.hostname:
-        return []
-    clean = url._replace(query="", fragment="").geturl()
-    _, caller = owner_of(sm, call.file)
-    scopes = declared_base_targets(sm, repo_id, clean, caller)
-    return [
-        providers[service]
-        for repo, service in sorted(scopes)
-        if repo == repo_id
-        and service in providers
-        and (url.path or "/") in providers[service].mounts
-    ]
-
-
 def _external(
     snap: GraphSnapshot,
     repo_id: str,
@@ -432,17 +415,33 @@ def _link(
             )
         props["candidates"] = json.dumps(sorted(candidates))
         if targets:
-            raise _Unresolved("ambiguous-target", f"Multiple providers match {call.uri}.")
+            raise _Unresolved(
+                "ambiguous-target",
+                f"Multiple providers match {call.uri}. "
+                "Declare the caller client's base_urls, target_repo and target_service.",
+            )
         raise _Unresolved(
-            "unknown-target", f"No declared origin and evidenced mount match {call.uri!r}."
+            "unknown-target",
+            f"No unique origin and mount match {call.uri!r}. "
+            "Check the client binding and the provider's GraphQL mount.",
         )
 
     provider = targets[0]
+    root = provider.roots.get(kind, "")
     if provider.schema is not None:
         errors = validate(provider.schema, selected.server_document, max_errors=1)
         if errors:
+            # A nested selection can invalidate an otherwise known root.
+            # Preserve its name for inspection without publishing a partial call.
+            if root:
+                try:
+                    attempted = _root_fields(selected, root, provider)
+                except _Unresolved:
+                    attempted = {}
+                props["attempted_coordinates"] = json.dumps(
+                    sorted(f"{root}.{n}" for n in attempted)
+                )
             raise _invalid(errors[0])
-    root = provider.roots.get(kind, "")
     if not root:
         raise _Unresolved("unknown-root", _at(operation, f"No evidenced {kind} root."))
     fields = _root_fields(selected, root, provider)
@@ -465,7 +464,9 @@ def _link(
                 evidence=Evidence(
                     file=call.file,
                     line=call.line,
-                    rule="graphql:apollo-field",
+                    rule={"axios.post": "graphql:axios-field", "fetch": "graphql:fetch-field"}.get(
+                        call.via, "graphql:apollo-field"
+                    ),
                     detail=f"{kind} {props['operation_name']} selects {coordinate}".strip(),
                 ),
                 props={
@@ -485,19 +486,36 @@ def link_graphql_calls(
     sm: ServiceMap,
     providers: dict[str, ProviderSchema],
     calls: list[InvocationInput],
+    *,
+    foreign_providers: ProviderIndex | None = None,
 ) -> None:
     cache: _ParseCache = {}
-    for call in calls:
+    catalog = dict(foreign_providers or {})
+    catalog.update({(repo_id, service): schema for service, schema in providers.items()})
+    for call, route in resolve_routes(repo_id, sm, catalog, calls):
         if call.cache_only:
             continue
-        targets = _targets(call, sm, repo_id, providers)
+        targets = [catalog[key] for key in route.scopes]
         client_dependencies = set(call.dependencies) | {d.path for d in call.documents}
-        dependencies = client_dependencies.union(*(provider.dependencies for provider in targets))
+        dependencies = client_dependencies.union(
+            *(catalog[key].dependencies for key in route.scopes if key[0] == repo_id)
+        )
         props = {
             "protocol": "graphql",
-            "via": "apollo-client",
+            "via": call.via,
             "column": str(call.column),
             "uri": call.uri,
+            "uri_ref": call.uri_ref,
+            "routing_rule": route.rule,
+            "conditional_invocation": str(call.conditional).lower(),
+            "client_evidence": json.dumps(sorted(set(call.evidence) | set(route.evidence))),
+            "provider_evidence": json.dumps(sorted({ref for p in targets for ref in p.evidence})),
+            "target_repo": route.scopes[0][0] if len(route.scopes) == 1 else "",
+            "target_service": route.scopes[0][1] if len(route.scopes) == 1 else "",
+            "target_scopes": json.dumps(route.scopes),
+            "graphql_provider_dependencies": json.dumps(
+                sorted({path for p in targets for path in p.dependencies})
+            ),
             "operation_kind": call.kind,
             "operation_name": call.operation_name,
             "graphql_dependencies": json.dumps(sorted(dependencies)),

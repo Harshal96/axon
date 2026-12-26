@@ -1,13 +1,14 @@
 /* APIs — the API catalog: every indexed endpoint, filterable by
    text, method, and service. Rows open the per-API graph. */
+import { ArrowUpRight } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import { ApiTable, EmptyState, Page, PageHeader, PillTabs } from "@components";
 import { apiOperation, serviceFilterGroups } from "@base/catalog";
 import type { GNode } from "@base/types";
 import * as api from "@client";
 
-export function ApisPage({ repo, service, services, openApi, goService }: {
-  repo: string; service: string; services: GNode[];
+export function ApisPage({ repo, service, services, openApi, goService, goConsumed }: {
+  repo: string; service: string; services: GNode[]; goConsumed: () => void;
   openApi: (id: string) => void; goService: (id: string, repo?: string) => void;
 }) {
   const [apis, setApis] = useState<GNode[]>([]);
@@ -32,9 +33,11 @@ export function ApisPage({ repo, service, services, openApi, goService }: {
         sub={`${shown.length} of ${apis.length} endpoints`}
         meta={deprecated > 0
           ? <span className="chip tone-off">{deprecated} deprecated</span> : undefined}
-        actions={service
-          ? <button className="btn" onClick={() => goService(service, repo)}>
-              Open {service}</button> : undefined} />
+        actions={<>
+          {service && <button className="btn" onClick={() => goService(service, repo)}>
+              Open {service}</button>}
+          <button className="btn" onClick={goConsumed}><ArrowUpRight size={14} aria-hidden /> APIs consumed</button>
+        </>} />
       <div className="filter-bar">
         <PillTabs options={methods} value={selected}
           onChange={setMethod} ariaLabel="API operation filter" />

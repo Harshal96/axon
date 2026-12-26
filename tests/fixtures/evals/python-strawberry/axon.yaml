@@ -1,0 +1,9 @@
+version: 1
+repo: eval-python-strawberry
+services:
+  - id: library
+    roots: [library]
+    specs: [library/schema.graphql]
+    base_urls: [https://library.example.test]
+  - id: kiosk
+    roots: [kiosk]

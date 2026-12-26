@@ -2,7 +2,7 @@
    The demo build swaps this module for demo-client.ts via the @client
    alias in vite.config.ts; this file never imports demo data. */
 import type {
-  ApiGraph, ApiView, AskResponse, CorrectionBody, CorrectionPreview, GNode,
+  ApiGraph, ApiView, AskResponse, ConsumedApis, CorrectionBody, CorrectionPreview, GNode,
   ImpactResult, IndexJobStatus, OnboardReport,
   FunctionDetail, FunctionQuery, FunctionsPage,
 } from "../../base/types.ts";
@@ -52,6 +52,13 @@ export async function fetchApis(service = "", q = "", repo = ""): Promise<GNode[
   if (repo) p.set("repo", repo);
   if (q) p.set("q", q);
   return req<GNode[]>(`/api/v1/apis?${p.toString()}`);
+}
+
+export async function fetchConsumed(repo = "", service = ""): Promise<ConsumedApis> {
+  const params = new URLSearchParams();
+  if (repo) params.set("repo_id", repo);
+  if (service) params.set("service_id", service);
+  return req<ConsumedApis>(`/api/v1/consumed${params.size ? `?${params}` : ""}`);
 }
 
 export async function fetchGraph(endpointId: string): Promise<ApiGraph> {

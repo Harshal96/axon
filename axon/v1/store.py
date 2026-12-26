@@ -105,12 +105,12 @@ class MemoryStore:
         removed: frozenset[str] = frozenset(),
         validate: Callable[[GraphSnapshot], None] | None = None,
     ) -> GraphSnapshot:
-        from axon.v1.repository_links import reconcile_repositories
+        from axon.v1.repository_links import is_replacement_node, reconcile_repositories
 
         for node_id, node in replacement.nodes.items():
             previous = self.snap.nodes.get(node_id)
             if (
-                (node.repo_id in repos or node.kind == NodeKind.EXTERNAL_API)
+                is_replacement_node(node, repos)
                 and previous is not None
                 and previous.repo_id
                 and previous.repo_id not in repos

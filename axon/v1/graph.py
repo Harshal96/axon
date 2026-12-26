@@ -72,7 +72,11 @@ class GraphSnapshot(BaseModel):
     def complete_link_inputs(self, repo: str) -> bool:
         inputs = self.link_inputs.get(repo)
         return bool(
-            inputs and inputs.complete and inputs.origin == "prepared" and not inputs.pinned
+            inputs
+            and inputs.complete
+            and inputs.origin == "prepared"
+            and not inputs.pinned
+            and not inputs.graphql_calls
         )
 
     def source_diagnostics(self, repo: str) -> list[str]:
@@ -171,7 +175,7 @@ class GraphSnapshot(BaseModel):
         self._invalidate_edge_indexes()
 
     def dedupe_edges(self) -> None:
-        seen: set[tuple[str, str, str, int, str]] = set()
+        seen: set[tuple[str, str, str, int, str, str]] = set()
         out: list[GraphEdge] = []
         for e in self.edges:
             column = ""
@@ -179,7 +183,10 @@ class GraphSnapshot(BaseModel):
                 target = self.nodes.get(e.to_id)
                 if target is not None and is_graphql(target):
                     column = e.props["column"]
-            key = (e.from_id, e.to_id, e.kind.value, e.evidence.line, column)
+            # Alternatives of a conditional document can select the same
+            # field from distinct source definitions at one invocation.
+            operation = e.props.get("operation_location", "") if column else ""
+            key = (e.from_id, e.to_id, e.kind.value, e.evidence.line, column, operation)
             if key not in seen:
                 seen.add(key)
                 out.append(e)

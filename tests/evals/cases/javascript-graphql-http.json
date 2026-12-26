@@ -1,0 +1,21 @@
+{
+  "id": "javascript-graphql-http",
+  "language": "javascript",
+  "framework": "graphql-http",
+  "variant": "Fetch and Axios GraphQL payloads link to individual fields without a second HTTP edge. A plain GET still reaches the HTTP route.",
+  "repo": "evals/javascript-graphql-http",
+  "services": ["desk", "tickets"],
+  "source_files": 3,
+  "endpoints": [
+    {"service": "tickets", "coordinate": "Query.queueLength", "operation_kind": "query"},
+    {"service": "tickets", "coordinate": "Mutation.takeNext", "operation_kind": "mutation"},
+    {"service": "tickets", "method": "GET", "path": "/health", "framework": "express"}
+  ],
+  "links": [
+    {"from": "symbol:desk/client.js::queueLength", "to": "tickets:Query.queueLength"},
+    {"from": "symbol:desk/client.js::assignTicket", "to": "tickets:Mutation.takeNext"},
+    {"from": "symbol:desk/client.js::ready", "to": "tickets:GET /health"}
+  ],
+  "service_map": [],
+  "unresolved_count": 0
+}

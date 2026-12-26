@@ -7,6 +7,7 @@ import {
   Card, EgoGraph, EmptyState, MethodChip, Page, PageHeader, Section, Stat,
 } from "@components";
 import { apiOperation, apiQuestionRef, nodeLabel } from "@base/catalog";
+import { graphLocations, locationLabel } from "@base/consumed";
 import { definitionUrl } from "@base/functions";
 import { functionRoute } from "@base/routing";
 import { evidenceLabel } from "@base/utils";
@@ -197,8 +198,12 @@ function CallSiteEvidence({ sites, openApi, unresolved = false }: {
         const target = [site.target_repo, site.target_service].filter(Boolean).join("::");
         const evidence = site.evidence;
         return <li key={i}>
-          {evidence?.file && <span className="mono">{evidence.file}:{evidence.line}</span>}
+          {evidence?.file && <span className="mono">{locationLabel(evidence.file, evidence.line || 0, Number(site.props?.column))}</span>}
+          {site.props?.operation_name && <strong className="mono"> · {site.props.operation_name}</strong>}
+          {site.props?.via && <span> · {site.props.via}</span>}
+          {site.props?.conditional_invocation === "true" && <span> · Conditional call</span>}
           <span className="dim"> · {evidenceLabel(evidence?.rule, site.props)}{site.confidence ? ` · ${site.confidence}` : ""}</span>
+          {graphLocations(site.props).map((text, index) => <div className="mono wrap-anywhere" key={index}>{text}</div>)}
           {site.reason && <div>{site.reason.replaceAll("-", " ")}{target ? ` · ${target}` : ""}</div>}
           {site.candidate_nodes?.map(candidate => <button key={candidate.id} type="button" className="btn sm"
             onClick={() => openApi(candidate.id)}>{candidate.repo_id}::{candidate.service_id} · {nodeLabel(candidate)}</button>)}
@@ -321,8 +326,8 @@ export function ApiPage({ repo, id, refresh, openApi, go }: {
                 return <div key={c.id}>
                   <button className="attn-row" onClick={() => go(functionRoute(c))}>
                     <ArrowUpRight size={13} aria-hidden />
-                    <span className="grow mono t-sm">{nodeLabel(c)}
-                      <span className="dim"> · {c.repo_id}::{c.service_id} · {c.file}:{c.line_start}</span>
+                    <span className="grow mono t-sm wrap-anywhere">{nodeLabel(c)}
+                      <span className="dim"> · {c.repo_id}::{c.service_id || "Unowned"} · {c.file}:{c.line_start}</span>
                     </span>
                   </button>
                   {sites.length > 0 && <CallSiteEvidence sites={sites} openApi={openApi} />}

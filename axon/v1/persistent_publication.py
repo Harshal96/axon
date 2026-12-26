@@ -43,10 +43,7 @@ def persist_candidate(
             )
     stats = PublicationStats(
         replayed_repositories=len(candidate.link_inputs),
-        replayed_sites=sum(
-            len(i.prepared) + len(i.pinned) + len(i.graphql_calls)
-            for i in candidate.link_inputs.values()
-        ),
+        replayed_sites=sum(i.replay_site_count for i in candidate.link_inputs.values()),
         reconcile_s=reconcile_s,
     )
     pubs = {str(p["repo_id"]): p for p in store.stored_publications()}

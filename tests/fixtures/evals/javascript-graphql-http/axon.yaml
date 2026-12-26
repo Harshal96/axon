@@ -1,0 +1,8 @@
+version: 1
+repo: eval-javascript-graphql-http
+services:
+  - id: tickets
+    roots: [tickets]
+    base_urls: [https://tickets.example.test]
+  - id: desk
+    roots: [desk]

@@ -227,14 +227,29 @@ services:
     roots: [shop]
 ```
 
-Listing an SDL file in `specs` is sufficient to publish its fields. The
-TypeScript adapter also recognizes SDL and resolver maps passed to Apollo
-Server. For client linking, Axon matches the origin in a bound Apollo Client's
-URI and the path where Express mounts that server. For example, submitting
-`query OrderPage { current: order(id: "1") { id } status }` to that service
-can link the calling function to both `Query.order` and `Query.status`.
-Unused documents produce no callers. Try the [mixed Apollo and REST fixture](tests/fixtures/evals/typescript-apollo)
-or see the [supported patterns and limits](docs/v1.md#graphql).
+Listing SDL in `specs` publishes the root fields. Axon detects Apollo Server
+mounts in Express and Strawberry GraphQL routers in FastAPI. A bound Apollo
+client, React hook or GraphQL POST through Axios or fetch can then link to
+each selected field. Unused documents produce no callers.
+
+For a frontend and provider in separate checkouts, give each its own
+`axon.yaml` with a unique repository ID. Index them together or in either order.
+
+```bash
+axon index-batch --repo /checkouts/shop --repo /checkouts/orders
+```
+
+Open **APIs consumed** from the shop service. Select **GraphQL**, expand
+a field to inspect the caller and document locations, then use **Graph** to
+see the destination. The **Schema mismatches** filter shows operations that
+failed validation. Reindexing either checkout refreshes the links.
+
+Axon checks the mount and origin using source and configuration evidence.
+For an ambiguous destination, declare a caller client with `base_urls`,
+`target_repo` and `target_service`. One binding can cover all its operations.
+See [discovery rules and limitations](docs/v1.md#graphql), the
+[React fixture](tests/fixtures/evals/typescript-apollo-react) and the
+[Strawberry fixture](tests/fixtures/evals/python-strawberry).
 
 ### Local corrections
 

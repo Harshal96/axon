@@ -50,6 +50,8 @@ class ProviderSchema:
     endpoints: dict[str, str] = field(default_factory=dict)
     mounts: set[str] = field(default_factory=set)
     dependencies: set[str] = field(default_factory=set)
+    origins: set[str] = field(default_factory=set)
+    evidence: list[str] = field(default_factory=list)
 
 
 def _identity(doc: DocumentSource) -> tuple[str, int, int]:

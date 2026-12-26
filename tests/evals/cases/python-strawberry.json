@@ -1,0 +1,21 @@
+{
+  "id": "python-strawberry",
+  "language": "python",
+  "framework": "strawberry",
+  "variant": "The FastAPI router prefix supplies the Strawberry mount for declared query and mutation fields",
+  "repo": "evals/python-strawberry",
+  "services": ["kiosk", "library"],
+  "source_files": 3,
+  "endpoints": [
+    {"service": "library", "coordinate": "Query.title", "operation_kind": "query", "source": "spec", "handler": null},
+    {"service": "library", "coordinate": "Mutation.renew", "operation_kind": "mutation", "source": "spec", "handler": null},
+    {"service": "kiosk", "method": "GET", "path": "/title", "handler": "currentTitle"},
+    {"service": "kiosk", "method": "POST", "path": "/renew", "handler": "renewBook"}
+  ],
+  "links": [
+    {"from": "kiosk:GET /title", "to": "library:Query.title"},
+    {"from": "kiosk:POST /renew", "to": "library:Mutation.renew"}
+  ],
+  "service_map": [{"from": "kiosk", "to": "library", "count": 2}],
+  "unresolved_count": 0
+}

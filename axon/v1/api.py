@@ -17,6 +17,7 @@ from pydantic import BaseModel, Field
 from axon.v1 import ask as ask_mod
 from axon.v1.api_fix import CorrectionRequest
 from axon.v1.ask import AskResponse
+from axon.v1.consumed import consumed_apis
 from axon.v1.functions import (
     function_detail,
     owner_of_node,
@@ -248,6 +249,12 @@ def list_apis(
             )
         rows.append(row)
     return rows
+
+
+@router.get("/consumed")
+def list_consumed(request: Request, repo_id: str = "", service_id: str = "") -> dict[str, Any]:
+    """Group direct API calls by target, filtering on the caller's ownership."""
+    return consumed_apis(_snap(request), repo_id, service_id)
 
 
 @router.get("/apis/{endpoint_id:path}/graph")

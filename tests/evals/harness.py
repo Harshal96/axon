@@ -24,7 +24,7 @@ from typing import Any
 
 from axon.v1.graph import GraphSnapshot
 from axon.v1.indexer import index_repo
-from axon.v1.models import GraphNode, NodeKind, endpoint_label
+from axon.v1.models import EdgeKind, GraphNode, NodeKind, endpoint_label
 
 ROOT = Path(__file__).resolve().parents[2]
 EVAL_DIR = Path(__file__).resolve().parent
@@ -259,6 +259,16 @@ def evaluate_case(case: EvalCase) -> CaseResult:
         for _edge, target in snapshot.outbound_calls(endpoint.id):
             observed_links.add((source_ref, _target_ref(target)))
     expected_links = {(link["from"], link["to"]) for link in case.links}
+    # Browser components and background tasks have no inbound API. Opt in to
+    # checking every direct caller in the fixture, including unexpected calls.
+    if any(source.startswith("symbol:") for source, _ in expected_links):
+        for edge in snapshot.edges:
+            if edge.kind != EdgeKind.CALLS_API:
+                continue
+            caller = snapshot.nodes[edge.from_id]
+            qualified = caller.props.get("qualified") or caller.name
+            symbol = f"symbol:{caller.file}::{qualified}"
+            observed_links.add((symbol, _target_ref(snapshot.nodes[edge.to_id])))
     result.link_hits = len(expected_links & observed_links)
     _set_failure(
         result,

@@ -73,10 +73,7 @@ def publication_result(snap: GraphSnapshot) -> dict[str, Any]:
     return {
         "publication_id": snap.publication_id,
         "link_sites_replayed": stats.replayed_sites
-        or sum(
-            len(inputs.prepared) + len(inputs.pinned) + len(inputs.graphql_calls)
-            for inputs in snap.link_inputs.values()
-        ),
+        or sum(inputs.replay_site_count for inputs in snap.link_inputs.values()),
         "link_reconcile_s": stats.reconcile_s,
         "link_rows_staged": stats.staged_rows,
         "relinked_repos": sorted(snap.link_reports),

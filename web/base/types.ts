@@ -162,10 +162,39 @@ export interface OnboardReport {
  *  copied ModelPicker). Axon's ask engines don't expose effort yet. */
 export type Effort = "low" | "medium" | "high" | "max";
 
+export interface SourceLocation { file: string; line: number; column: number }
+export interface FieldSelection extends SourceLocation { alias: string; conditional: boolean }
+export interface ConsumedCall extends SourceLocation {
+  repo_id: string; service_id: string; symbol_id: string; symbol: string;
+  via: string; confidence: string; conditional: boolean; conditional_invocation: boolean;
+  rule: string; operation: string; operation_kind: string;
+  operation_file: string; operation_line: number; operation_column: number;
+  selection_file: string; selection_line: number; selection_column: number;
+  selections: FieldSelection[]; routing_rule: string; uri_ref: string;
+  diagnostic: string; attempted_coordinates: string[]; reason: string;
+  provider_evidence: string[]; client_evidence: string[];
+}
+export type TargetStatus = "resolved" | "external" | "unresolved";
+export interface ConsumedTarget {
+  id: string; name: string; protocol: string; method: string; path: string;
+  coordinate: string; operation_kind: string; repo_id: string; service_id: string;
+  status: TargetStatus; resolved: boolean; reason: string; calls: ConsumedCall[];
+}
+export interface ConsumedApis {
+  publication_id?: string;
+  summary: { targets: number; calls: number; invocations: number } & Record<TargetStatus, number>;
+  targets: ConsumedTarget[];
+}
+export interface ConsumedFilters {
+  service?: string; unowned?: boolean; q?: string; protocol?: string;
+  operation?: string; destination?: string; status?: TargetStatus | "mismatch";
+}
+
 export type Route = { repo?: string } & (
   | { kind: "services" }
   | { kind: "service"; id: string }
   | { kind: "apis"; service?: string }
+  | ({ kind: "consumed" } & ConsumedFilters)
   | { kind: "api"; id: string; service?: string }
   | { kind: "ask"; q?: string }
   | { kind: "function"; q?: string; used?: string[]; defined?: string[]; kindFilter?: string[]; sort?: FunctionSort; fn?: string; hideHandlers?: boolean; unreached?: boolean; group?: boolean; offset?: number }

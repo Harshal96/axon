@@ -4,6 +4,8 @@
    never imports this module, so no demo data ships in it.
    Signatures are pinned to the live client with type-only imports. */
 import type * as Live from "./live-client.ts";
+import type { ConsumedTarget } from "../../base/types.ts";
+import { consumedSummary } from "../../base/consumed.ts";
 import { DEMO_APIS, DEMO_SERVICES, DEMO_SYMBOLS, demoGraph } from "./demo.ts";
 
 export type AskEngine = Live.AskEngine;
@@ -18,6 +20,36 @@ export const fetchApis: typeof Live.fetchApis = async (service = "", q = "", rep
     && (!repo || a.repo_id === repo)
     && (!q || (a.props.path + " " + (a.props.operation_id ?? "") + " " + a.service_id)
       .toLowerCase().includes(q.toLowerCase())));
+
+export const fetchConsumed: typeof Live.fetchConsumed = async (repo = "", service = "") => {
+  const byTarget = new Map<string, ConsumedTarget>();
+  for (const endpoint of await fetchApis(service, "", repo)) {
+    const graph = demoGraph(endpoint.id);
+    for (const edge of graph.edges) {
+      if (edge.kind !== "CALLS_API" || edge.to_id === endpoint.id) continue;
+      const source = graph.nodes.find(n => n.id === edge.from_id);
+      const target = graph.nodes.find(n => n.id === edge.to_id);
+      if (!source || !target) continue;
+      const resolved = target.kind === "ApiEndpoint";
+      const row: ConsumedTarget = byTarget.get(target.id) ?? {
+        id: target.id, name: target.name, protocol: "http", method: target.props.method, path: target.props.path,
+        coordinate: "", operation_kind: "", repo_id: target.repo_id, service_id: target.service_id,
+        resolved, status: resolved ? "resolved" : "unresolved", reason: resolved ? "" : "unknown-target", calls: [],
+      };
+      row.calls.push({
+        repo_id: source.repo_id, service_id: source.service_id, symbol_id: source.id, symbol: source.label || source.name,
+        file: source.file, line: 0, column: 0, via: "", rule: "", confidence: "", conditional: false,
+        operation: "", operation_kind: "", operation_file: "", operation_line: 0, operation_column: 0,
+        selection_file: "", selection_line: 0, selection_column: 0, selections: [], conditional_invocation: false,
+        reason: row.reason, diagnostic: "", routing_rule: "", uri_ref: "",
+        attempted_coordinates: [], provider_evidence: [], client_evidence: [],
+      });
+      byTarget.set(target.id, row);
+    }
+  }
+  const targets = [...byTarget.values()];
+  return { summary: consumedSummary(targets), targets };
+};
 
 export const fetchGraph: typeof Live.fetchGraph = async (endpointId) => demoGraph(endpointId);
 

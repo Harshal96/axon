@@ -12,7 +12,7 @@ web/
     types.ts        shared DOMAIN data model (mirrors /api/v1 shapes)
     ui.ts           Tone, Theme light/dark/system/colour + hue
     utils.ts hooks.ts
-    layout.ts catalog.ts
+    layout.ts catalog.ts consumed.ts
                     pure per-API graph layout + catalog derivations (node --test)
   components/   copied from Arc UI/components (import from "@components")
     primitives/     Button, Chip, PillTabs, Segmented · Page, PageHeader,
@@ -23,7 +23,7 @@ web/
                     catalog pieces (ApiTable, MethodChip)
   src/          the app (Arc's platform/ equivalent)
     App.tsx         router + theme/connection/catalogue state
-    pages/          ServicesPage, ServicePage, ApisPage,
+    pages/          ServicesPage, ServicePage, ApisPage, ConsumedPage,
                     ApiPage, AskPage, FunctionsPage, ToolsPages, IndexCard
     lib/            live-client.ts (/api/v1 client), demo-client.ts +
                     demo.ts (fixture dataset, demo build only)
@@ -110,6 +110,8 @@ query parameters:
   `api` is the full endpoint node ID returned by `/api/v1/apis`; navigation
   encodes it with `URLSearchParams` and includes its owning service.
 - `/repos/sample?view=apis&service=items` opens a service-filtered API catalog.
+- `/repos/sample?view=consumed&service=items&protocol=graphql&kind=query`
+  opens GraphQL queries made by that service.
 - `view=services|ask|function|impact|onboard` opens another page; Ask and
   Function links can also contain `q`.
 
@@ -124,6 +126,28 @@ The API page loads detail and graph together from one committed publication.
 
 Framework-inferred call edges retain their evidence rule and use dashed base strokes,
 including when motion is paused or reduced. Hover titles identify the inference rule.
+
+## APIs consumed
+
+The sidebar, service detail and API catalog open the outbound inventory at
+`?view=consumed`. The caller scope can span all repositories, one repository
+or one service, including services with no exposed endpoints. With no service
+filter, calls from unowned symbols are included. Use `unowned=true` to see
+only those calls.
+
+`GET /api/v1/consumed` takes optional `repo_id` and `service_id` filters.
+The UI groups resolved targets by destination repository and service, and
+lists external dependencies and unresolved calls separately. The URL also
+retains `q`, `destination`, `protocol`, `kind` (HTTP method or GraphQL
+operation kind) and `status` (`resolved`, `external`, `unresolved` or
+`mismatch`). Schema mismatches are a subset of unresolved calls. The demo
+build derives its inventory from the fixture graph.
+
+Expand a target for source evidence and caller links. Graph opens the
+destination API in its own repository. Counts describe static analysis.
+One source invocation can select several GraphQL root fields. Distinct call
+sites use the caller symbol, file, line and column. Dynamic calls can be
+missing. A listed call does not establish runtime traffic.
 
 ## Functions → APIs
 

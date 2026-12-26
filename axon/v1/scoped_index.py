@@ -31,8 +31,12 @@ def scoped_paths(
                 and node.service_id in selected
                 for node_id in (edge.from_id, edge.to_id)
             ):
-                wanted.update(graphql_dependency_paths(edge))
-                wanted.add(edge.evidence.file)
+                caller = snapshot.nodes.get(edge.from_id)
+                if caller is not None and caller.repo_id == sm.repo:
+                    wanted.update(graphql_dependency_paths(edge))
+                    wanted.add(edge.evidence.file)
+                elif edge.props.get("target_repo") == sm.repo:
+                    wanted.update(graphql_dependency_paths(edge, provider_only=True))
     return wanted & files
 
 
@@ -128,10 +132,14 @@ def endpoint_files(snap: GraphSnapshot, endpoint_id: str) -> set[str]:
             or (edge.kind == EdgeKind.CALLS and edge.from_id in closure)
         )
         source = snap.nodes.get(edge.from_id)
-        if relevant and source is not None and source.repo_id == ep.repo_id:
+        if not relevant or source is None:
+            continue
+        if source.repo_id == ep.repo_id:
             files.update(graphql_dependency_paths(edge))
             if edge.evidence.file:
                 files.add(edge.evidence.file)
+        elif edge.to_id == endpoint_id and edge.props.get("target_repo") == ep.repo_id:
+            files.update(graphql_dependency_paths(edge, provider_only=True))
     return files
 
 

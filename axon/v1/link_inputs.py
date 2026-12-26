@@ -4,6 +4,7 @@ from dataclasses import dataclass, field
 from typing import Literal
 
 from axon.v1.facts import HttpFact
+from axon.v1.graphql_publication import GraphQLLinkInputs
 from axon.v1.models import GRAPH_SCHEMA_VERSION, GraphEdge, GraphNode
 from axon.v1.servicemap import ServiceMap
 
@@ -47,10 +48,15 @@ class RepoLinkInputs:
     complete: bool = True
     # None means an older producer has not yet captured source ownership.
     structural_diagnostics: list[str] | None = None
-    # The GraphQL schema and its calls are resolved together within a source
-    # generation. Replaying HTTP ownership must preserve these exact sites.
+    # Older snapshots only retained pre-resolved GraphQL sites.
     graphql_calls: list[PinnedCallInput] = field(default_factory=list)
     source_schema_version: int = GRAPH_SCHEMA_VERSION
+    graphql_inputs: GraphQLLinkInputs | None = None
+
+    @property
+    def replay_site_count(self) -> int:
+        calls = len(self.graphql_inputs.calls) if self.graphql_inputs else 0
+        return len(self.prepared) + len(self.pinned) + len(self.graphql_calls) + calls
 
 
 @dataclass
