@@ -18,6 +18,19 @@ def test_only_current_v1_api_is_mounted():
     assert all(path == "/health" or path.startswith("/api/v1/") for path in paths)
 
 
+def test_dev_token_auth_uses_request_path(monkeypatch):
+    from axon.config import Settings
+
+    settings = Settings(axon_store="memory", api_auth_mode="dev", api_dev_token="fixture")
+    monkeypatch.setattr("axon.api.app.get_settings", lambda: settings)
+    client = TestClient(create_app())
+    for path in ("/health", "/api/v1/health", "/docs"):
+        assert client.get(path).status_code == 200
+    assert client.get("/api/v1/repos").status_code == 401
+    headers = {"Authorization": "Bearer fixture"}
+    assert client.get("/api/v1/repos", headers=headers).status_code == 200
+
+
 def test_health_reports_unreachable_persistent_store(monkeypatch):
     from types import SimpleNamespace
     from unittest.mock import AsyncMock

@@ -124,9 +124,9 @@ def create_app(*, snapshot: Path | None = None) -> FastAPI:
     ) -> Response:
         if settings.api_auth_mode.lower() != "dev":
             return await call_next(request)
-        if request.url.path in {"/api/v1/health", "/health"} or request.url.path.startswith(
-            "/docs"
-        ):
+        # Authorize against the ASGI path used for routing, independent of the Host header.
+        path = request.scope["path"]
+        if path in {"/api/v1/health", "/health"} or path.startswith("/docs"):
             return await call_next(request)
         expected = f"Bearer {settings.api_dev_token}"
         if request.headers.get("authorization") != expected:
