@@ -23,6 +23,7 @@ TOOL_TO_MODULE = {
     "axon_search": "search",
     "axon_services": "services",
     "axon_api_graph": "api_graph",
+    "axon_workspace_graph": "workspace_graph",
     "axon_function_apis": "function_apis",
     "axon_ask": "ask",
 }
@@ -58,6 +59,24 @@ TOOL_DEFINITIONS = [
                 "depth": {"type": "integer", "minimum": 1, "maximum": 5},
             },
             "required": ["endpoint_id"],
+        },
+    ),
+    Tool(
+        name="axon_workspace_graph",
+        description=(
+            "Show the indexed workspace and static call sites. To find callers, supply "
+            "target_repo with optional target_service, or a full endpoint_id alone. "
+            "Set transitive to true with a target to include indirect callers."
+        ),
+        inputSchema={
+            "type": "object",
+            "properties": {
+                "target_repo": {"type": "string", "minLength": 1},
+                "target_service": {"type": "string", "minLength": 1},
+                "endpoint_id": {"type": "string", "pattern": "^endpoint::.+$"},
+                "transitive": {"type": "boolean", "default": False},
+            },
+            "additionalProperties": False,
         },
     ),
     Tool(

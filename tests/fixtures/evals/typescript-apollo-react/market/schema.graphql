@@ -1,0 +1,9 @@
+type Query {
+  stock: Int!
+  open: Boolean!
+  price: Int!
+}
+
+type Mutation {
+  reserve: Boolean!
+}

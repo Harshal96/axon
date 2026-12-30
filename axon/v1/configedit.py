@@ -277,8 +277,8 @@ class ConfigEditor:
         try:
             data, _ = _service_map_data(self.root, contents=after)
             proposed = ServiceMap.model_validate(data)
-            baseline = doctor(self.root, service_map=self.sm)
-            checked = doctor(self.root, service_map=proposed)
+            baseline = doctor(self.root, service_map=self.sm, include_advice=False)
+            checked = doctor(self.root, service_map=proposed, include_advice=False)
 
             def errors(report: dict[str, Any]) -> Counter[tuple[str, str]]:
                 return Counter(

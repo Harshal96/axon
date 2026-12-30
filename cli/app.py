@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from pathlib import Path
+
 import anyio
 import typer
 from rich.console import Console
@@ -593,27 +595,129 @@ def doctor_cmd(
     console.print("Setup checks passed")
 
 
+@app.command("workspace-graph")
+def workspace_graph_cmd(
+    snapshot: Path | None = typer.Option(None, "--snapshot", help="Read a local graph file"),
+    target_repo: str | None = typer.Option(None, "--target-repo"),
+    target_service: str | None = typer.Option(None, "--target-service"),
+    endpoint_id: str | None = typer.Option(None, "--endpoint-id", help="Full endpoint node ID"),
+    transitive: bool = typer.Option(False, "--transitive", help="Follow callers upstream"),
+    plugin: Path | None = typer.Option(
+        None, "--plugin", help="Absolute path to a trusted executable"
+    ),
+    api_url: str | None = typer.Option(None, "--api-url"),
+) -> None:
+    """Export the workspace or a target's incoming calls as JSON, optionally to a local plugin."""
+    import json
+    import os
+    import subprocess
+
+    if any(v is not None and not v.strip() for v in (target_repo, target_service, endpoint_id)):
+        raise typer.BadParameter("target values cannot be empty")
+    if target_service and not target_repo:
+        raise typer.BadParameter("--target-service requires --target-repo")
+    if endpoint_id and target_repo:
+        raise typer.BadParameter("--endpoint-id cannot be combined with --target-repo")
+    if transitive and not (target_repo or endpoint_id):
+        raise typer.BadParameter("--transitive requires --target-repo or --endpoint-id")
+    if plugin is not None and not (
+        plugin.is_absolute() and plugin.is_file() and os.access(plugin, os.X_OK)
+    ):
+        raise typer.BadParameter("--plugin requires an absolute path to an executable file")
+
+    if snapshot is not None and api_url is not None:
+        raise typer.BadParameter("--snapshot cannot be combined with --api-url")
+    from axon.v1.workspace import WorkspaceQuery, workspace_graph
+
+    query = WorkspaceQuery(
+        target_repo=target_repo,
+        target_service=target_service,
+        endpoint_id=endpoint_id,
+        transitive=transitive,
+    )
+    try:
+        if snapshot is not None:
+            graph = workspace_graph(load_snapshot_file(snapshot), query).model_dump(mode="json")
+        else:
+            client = _client_or_exit(api_url)
+            try:
+                graph = client.workspace_graph(**query.model_dump())
+            finally:
+                client.close()
+    except (ApiError, ValueError, LookupError, OSError) as exc:
+        typer.echo(str(exc), err=True)
+        raise typer.Exit(1) from exc
+
+    if plugin is None:
+        typer.echo(json.dumps(graph))
+        return
+
+    version = graph.get("format_version")
+    if type(version) is not int or version != 1:
+        typer.echo("Unsupported workspace graph format. Expected format_version 1.", err=True)
+        raise typer.Exit(1)
+    try:
+        # No shell or inherited tokens. Only the caller can select an executable.
+        result = subprocess.run(
+            [plugin], input=json.dumps(graph).encode(), env={"PATH": os.defpath}, cwd=plugin.parent
+        )
+    except OSError as exc:
+        typer.echo(f"Cannot start plugin: {exc}", err=True)
+        raise typer.Exit(1) from exc
+    code = result.returncode
+    raise typer.Exit(code if code >= 0 else 128 - code)
+
+
 @app.command("index-batch")
 def index_batch_cmd(
-    repos: list[str] = typer.Option(..., "--repo", help="Server-side checkout path (repeatable)"),
+    repos: list[str] = typer.Option(..., "--repo", help="Checkout path (repeatable)"),
     api_url: str | None = typer.Option(None, "--api-url"),
+    local: bool = typer.Option(False, "--local", help="Build a fresh snapshot without a server"),
+    out: Path | None = typer.Option(
+        None, "--out", help="Local snapshot file outside all checkouts"
+    ),
+    index_plugins: list[Path] | None = typer.Option(
+        None,
+        "--index-plugin",
+        help="Run trusted Python code locally by absolute .py path (repeatable)",
+    ),
     json_output: bool = typer.Option(False, "--json"),
 ) -> None:
     """Publish repositories and validate their golden files together."""
     import json
+    import sys
+    from contextlib import redirect_stdout
 
-    client = _client_or_exit(api_url)
-    try:
-        result = client.index_batch(repos)
-    except ApiError as exc:
-        typer.echo(json.dumps({"error": str(exc)}) if json_output else str(exc))
-        raise typer.Exit(code=1) from exc
-    finally:
-        client.close()
+    if local:
+        if out is None or api_url is not None:
+            raise typer.BadParameter("--local requires --out and cannot be used with --api-url")
+        from cli.commands.local_batch import export_batch
+
+        try:
+            # Keep plugin progress messages separate from the JSON result.
+            with redirect_stdout(sys.stderr):
+                result = export_batch(repos, out, index_plugins or [])
+        except (Exception, SystemExit) as exc:
+            message = f"Local batch failed: {exc}"
+            typer.echo(json.dumps({"error": message}) if json_output else message)
+            raise typer.Exit(code=1) from exc
+    else:
+        if out is not None or index_plugins:
+            raise typer.BadParameter("--out and --index-plugin require --local")
+        client = _client_or_exit(api_url)
+        try:
+            result = client.index_batch(repos)
+        except ApiError as exc:
+            typer.echo(json.dumps({"error": str(exc)}) if json_output else str(exc))
+            raise typer.Exit(code=1) from exc
+        finally:
+            client.close()
     if json_output:
         typer.echo(json.dumps(result))
     else:
         console.print(f"Indexed {', '.join(result['repositories'])}", markup=False)
+        if local:
+            console.print(f"Saved snapshot to {result['out']}", markup=False)
         for repo, status in result.get("repository_status", {}).items():
             if status.get("graph_status") in {"partial", "unsound"}:
                 console.print(f"{repo}: ", end="", markup=False)
@@ -767,9 +871,16 @@ def snapshot_import_cmd(
     if store_name != "neo4j":
         typer.echo("snapshot-import publishes to Neo4j; use --snapshot reads for local work")
         raise typer.Exit(code=2)
+    if snap.index_plugins or snap.async_flows:
+        typer.echo("Neo4j cannot replay index plugins. Use --snapshot to read this graph locally.")
+        raise typer.Exit(code=2)
     store = Neo4jStore()
     store.ensure_schema()
-    store.save(snap)
+    try:
+        store.save(snap)
+    except ValueError as exc:
+        typer.echo(str(exc))
+        raise typer.Exit(code=1) from exc
     console.print(f"imported {len(snap.nodes)} nodes, {len(snap.edges)} edges from {snapshot}")
 
 

@@ -2,9 +2,9 @@
    The demo build swaps this module for demo-client.ts via the @client
    alias in vite.config.ts; this file never imports demo data. */
 import type {
-  ApiGraph, ApiView, AskResponse, CorrectionBody, CorrectionPreview, GNode,
+  ApiGraph, ApiView, AskResponse, ConsumedApis, CorrectionBody, CorrectionPreview, GNode,
   ImpactResult, IndexJobStatus, OnboardReport,
-  FunctionDetail, FunctionQuery, FunctionsPage,
+  FunctionDetail, FunctionQuery, FunctionsPage, WorkspaceGraph,
 } from "../../base/types.ts";
 
 import { functionQueryParams } from "../../base/functions.ts";
@@ -54,13 +54,25 @@ export async function fetchApis(service = "", q = "", repo = ""): Promise<GNode[
   return req<GNode[]>(`/api/v1/apis?${p.toString()}`);
 }
 
+export async function fetchWorkspace(): Promise<WorkspaceGraph> {
+  return req("/api/v1/workspace-graph");
+}
+
+export async function fetchConsumed(repo = "", service = ""): Promise<ConsumedApis> {
+  const params = new URLSearchParams();
+  if (repo) params.set("repo_id", repo);
+  if (service) params.set("service_id", service);
+  return req<ConsumedApis>(`/api/v1/consumed${params.size ? `?${params}` : ""}`);
+}
+
 export async function fetchGraph(endpointId: string): Promise<ApiGraph> {
   const params = new URLSearchParams({ endpoint_id: endpointId });
   return req<ApiGraph>(`/api/v1/api-graph?${params}`);
 }
 
-export async function fetchView(endpointId: string): Promise<ApiView> {
+export async function fetchView(endpointId: string, graphPage = 0): Promise<ApiView> {
   const params = new URLSearchParams({ endpoint_id: endpointId });
+  if (graphPage > 0) params.set("graph_page", String(graphPage));
   return req<ApiView>(`/api/v1/api-view?${params}`);
 }
 

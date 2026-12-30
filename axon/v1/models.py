@@ -7,6 +7,7 @@ monorepo or many small repos side by side.
 from __future__ import annotations
 
 from enum import StrEnum
+from typing import Literal
 from urllib.parse import quote
 
 from pydantic import BaseModel, Field
@@ -89,6 +90,21 @@ class Evidence(BaseModel):
     line: int = 0
     rule: str = ""  # detector / linker rule id
     detail: str = ""
+
+
+class AsyncFlow(BaseModel):
+    """An evidenced producer and consumer. Never a synchronous call edge."""
+
+    source_id: str
+    target_id: str
+    kind: Literal["queue", "outbox", "event", "job"]
+    channel: str = Field(min_length=1)
+    file: str
+    line: int = Field(gt=0)
+    target_file: str
+    target_line: int = Field(gt=0)
+    rule: str = Field(min_length=1)
+    plugin: str = ""
 
 
 class GraphNode(BaseModel):

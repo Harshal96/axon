@@ -65,7 +65,11 @@ def link_diagnosis(snap: GraphSnapshot, edge: GraphEdge) -> dict[str, Any]:
             and (not repo or endpoint.repo_id == repo)
             and (not service or endpoint.service_id == service)
         ]
-    if node and node.props.get("kind") == "sdk":
+    if (
+        node
+        and node.kind == NodeKind.EXTERNAL_API
+        and (node.props.get("kind") == "sdk" or edge.props.get("external_provider"))
+    ):
         reason = "external-dependency"
     elif edge.props.get("relink_status") == "pinned-legacy":
         reason = "pinned-legacy"

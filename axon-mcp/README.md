@@ -13,6 +13,7 @@ graph schema version it does not support; upgrade the older side in that case.
 | `axon_search` | Search indexed APIs, functions, and services |
 | `axon_services` | List services and API counts, optionally filtered by repo |
 | `axon_api_graph` | Fetch one API's callers, handler code, and outbound APIs |
+| `axon_workspace_graph` | Show the indexed workspace or trace callers of one repository, service, or API |
 | `axon_function_apis` | Find which APIs include a function or method |
 | `axon_ask` | Ask a graph-grounded natural-language question with citations |
 | `axon_api_explain` | Explain outbound resolution, missing targets and candidate evidence |
@@ -23,6 +24,22 @@ For a GraphQL field, search its coordinate (for example `Query.order`).
 Pass the returned endpoint ID to `axon_api_graph`, or call `axon_api_explain`
 with `{"repo":"shop","service":"orders","api":"Query.order"}`.
 `axon_ask` also accepts coordinates, as in “Who calls Query.order in orders?”.
+
+### Trace callers across repositories
+
+Call `axon_workspace_graph` with `{}` to see all indexed repositories, services,
+APIs and call sites. To narrow the graph, use `target_repo` with an optional
+`target_service`, or use the full `endpoint_id` alone. Direct callers are the
+default. Set `transitive` to `true` with a target to follow indirect callers.
+
+```json
+{"name":"axon_workspace_graph","arguments":{"target_repo":"finance","target_service":"ledger","transitive":true}}
+```
+
+Use `source_ids` and `target_id` on each call to look up APIs in `nodes`.
+A caller outside known API handler paths can have an empty `source_ids`.
+Check the caller location, matching rule, confidence and `limitations` before
+interpreting a missing call. The graph describes static reachability.
 
 ## Run
 

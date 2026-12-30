@@ -4,12 +4,13 @@
 import { useEffect, useState } from "react";
 import { ArrowRight, ArrowUpRight, Bot, Wrench } from "lucide-react";
 import {
-  Card, EgoGraph, EmptyState, MethodChip, Page, PageHeader, Section, Stat,
+  Button, Card, EgoGraph, EmptyState, MethodChip, Page, PageHeader, Section, Stat,
 } from "@components";
 import { apiOperation, apiQuestionRef, nodeLabel } from "@base/catalog";
+import { graphLocations, locationLabel } from "@base/consumed";
 import { definitionUrl } from "@base/functions";
 import { functionRoute } from "@base/routing";
-import { evidenceLabel } from "@base/utils";
+import { evidenceLabel, indexOrigin, serviceOwner } from "@base/utils";
 import type { ApiDetail, ApiView, CallSite, CorrectionBody, CorrectionPreview, Route } from "@base/types";
 import * as api from "@client";
 
@@ -197,8 +198,13 @@ function CallSiteEvidence({ sites, openApi, unresolved = false }: {
         const target = [site.target_repo, site.target_service].filter(Boolean).join("::");
         const evidence = site.evidence;
         return <li key={i}>
-          {evidence?.file && <span className="mono">{evidence.file}:{evidence.line}</span>}
+          {evidence?.file && <span className="mono">{locationLabel(evidence.file, evidence.line || 0, Number(site.props?.column))}</span>}
+          {site.props?.operation_name && <strong className="mono"> · {site.props.operation_name}</strong>}
+          {site.props?.via && <span> · {site.props.via}</span>}
+          {site.props?.conditional_invocation === "true" && <span> · Conditional call</span>}
+          {site.props?.index_plugin && <span> · {indexOrigin(site.props.index_plugin)}</span>}
           <span className="dim"> · {evidenceLabel(evidence?.rule, site.props)}{site.confidence ? ` · ${site.confidence}` : ""}</span>
+          {graphLocations(site.props).map((text, index) => <div className="mono wrap-anywhere" key={index}>{text}</div>)}
           {site.reason && <div>{site.reason.replaceAll("-", " ")}{target ? ` · ${target}` : ""}</div>}
           {site.candidate_nodes?.map(candidate => <button key={candidate.id} type="button" className="btn sm"
             onClick={() => openApi(candidate.id)}>{candidate.repo_id}::{candidate.service_id} · {nodeLabel(candidate)}</button>)}
@@ -222,6 +228,8 @@ export function ApiPage({ repo, id, refresh, openApi, go }: {
   repo?: string; id: string; refresh: number; openApi: (id: string) => void; go: (r: Route) => void;
 }) {
   const [view, setView] = useState<ApiView | null>(null);
+  const [graphPage, setGraphPage] = useState(0);
+  const [loadingGraph, setLoadingGraph] = useState(false);
   const [error, setError] = useState<{ message: string; missing: boolean } | null>(null);
   const [showFix, setShowFix] = useState(false);
   const [reloadTick, setReloadTick] = useState(0);
@@ -229,14 +237,15 @@ export function ApiPage({ repo, id, refresh, openApi, go }: {
   useEffect(() => {
     let live = true;
     setError(null);
-    api.fetchView(id).then(result => { if (live) setView(result); }).catch((e: unknown) => {
+    setLoadingGraph(true);
+    api.fetchView(id, graphPage).then(result => { if (live) setView(result); }).catch((e: unknown) => {
       if (live) setError({
         message: e instanceof Error ? e.message : String(e),
         missing: e instanceof Error && "status" in e && e.status === 404,
       });
-    });
+    }).finally(() => { if (live) setLoadingGraph(false); });
     return () => { live = false; };
-  }, [id, refresh, reloadTick]);
+  }, [id, refresh, reloadTick, graphPage]);
 
   if (error) return <Page><EmptyState
     title={error.missing ? "API no longer indexed" : "Could not load this API"}
@@ -308,6 +317,18 @@ export function ApiPage({ repo, id, refresh, openApi, go }: {
           </Section>
         )}
         <Section title="Request flow" sub="callers → this API → handler code → calls">
+          {(graph.truncated || !!graph.page) && <div className="row wrap diagram-controls" role="group" aria-label="Graph pages">
+            {graph.page ? <>
+              <Button size="sm" disabled={loadingGraph} onClick={() => setGraphPage(0)}>Compact graph</Button>
+              {graph.page > 1 && <Button size="sm" disabled={loadingGraph}
+                onClick={() => setGraphPage(graph.page! - 1)}>Previous page</Button>}
+              {graph.has_more && <Button size="sm" disabled={loadingGraph}
+                onClick={() => setGraphPage(graph.page! + 1)}>Next page</Button>}
+            </> : <Button size="sm" disabled={loadingGraph} onClick={() => setGraphPage(1)}>Show more</Button>}
+            <span className="muted t-sm" role="status">{loadingGraph ? "Loading graph…" : graph.page ?
+              graph.truncated ? `Expanded page ${graph.page}. Paths can repeat across pages.` : "Expanded graph" :
+              "The diagram omits some paths. All indexed callers and outbound targets are listed below."}</span>
+          </div>}
           <EgoGraph graph={graph} openApi={openApi} go={go} />
         </Section>
         <div className="split">
@@ -321,8 +342,8 @@ export function ApiPage({ repo, id, refresh, openApi, go }: {
                 return <div key={c.id}>
                   <button className="attn-row" onClick={() => go(functionRoute(c))}>
                     <ArrowUpRight size={13} aria-hidden />
-                    <span className="grow mono t-sm">{nodeLabel(c)}
-                      <span className="dim"> · {c.repo_id}::{c.service_id} · {c.file}:{c.line_start}</span>
+                    <span className="grow mono t-sm wrap-anywhere">{nodeLabel(c)}
+                      <span className="dim"> · {serviceOwner(c.repo_id, c.service_id)} · {c.file}:{c.line_start}</span>
                     </span>
                   </button>
                   {sites.length > 0 && <CallSiteEvidence sites={sites} openApi={openApi} />}

@@ -2,35 +2,31 @@
 
 import ast
 import re
+import warnings
 from pathlib import Path
 from typing import Any
 
 from axon.v1.graph import GraphSnapshot
-from axon.v1.indexer import _is_spec, collect_files
+from axon.v1.graphql_schema import build_schemas
+from axon.v1.indexer import _is_spec, _is_test_path, collect_files
+from axon.v1.parse_graphql import parse_graphql
 from axon.v1.servicemap import ServiceMap, load_service_map, owner_of
+from axon.v1.source_languages import GRAPHQL_SUFFIXES
 from axon.v1.swagger import parse_swagger_file
 
 
-def doctor(
-    root: Path, *, service_map: ServiceMap | None = None, snapshot: GraphSnapshot | None = None
-) -> dict[str, Any]:
-    root = root.resolve()
-    sm = service_map or load_service_map(root)
-    issues: list[dict[str, str]] = []
-
-    def issue(code: str, message: str, severity: str = "error") -> None:
-        issues.append({"code": code, "message": message, "severity": severity})
-
+def _client_dependencies(root: Path, files: list[str]) -> tuple[set[str], str]:
     imports: set[str] = set()
     build_text = []
-    files = collect_files(root, sm)
     for rel in files:
         path = root / rel
         if path.name in {"BUILD", "BUILD.bazel"}:
             build_text.append(path.read_text(errors="replace"))
         elif path.suffix == ".py":
             try:
-                tree = ast.parse(path.read_text(errors="replace"))
+                with warnings.catch_warnings():
+                    warnings.simplefilter("ignore", SyntaxWarning)
+                    tree = ast.parse(path.read_text(errors="replace"))
             except SyntaxError:
                 continue
             for node in ast.walk(tree):
@@ -42,26 +38,55 @@ def doctor(
         elif path.suffix in {".java", ".go"}:
             imports.update(
                 re.findall(
-                    r'(?:import\s+|import\s*\(\s*)["\s]*([\w./]+)', path.read_text(errors="replace")
+                    r'(?:import\s+|import\s*\(\s*)["\s]*([\w./]+)',
+                    path.read_text(errors="replace"),
                 )
             )
-    from axon.v1.client_discovery import discover_clients
+    return imports, "\n".join(build_text)
 
-    enriched = discover_clients(root, sm, files)
-    for service, discovered in zip(sm.services, enriched.services, strict=True):
-        for client, located in zip(service.clients, discovered.clients, strict=False):
-            if not client.paths and located.paths:
-                issue(
-                    "client-source-paths",
-                    f"{service.id}/{client.id}: suggested paths: {located.paths}",
-                    "warning",
-                )
-    dependencies = "\n".join(build_text)
+
+def doctor(
+    root: Path,
+    *,
+    service_map: ServiceMap | None = None,
+    snapshot: GraphSnapshot | None = None,
+    include_advice: bool = True,
+) -> dict[str, Any]:
+    root = root.resolve()
+    sm = service_map or load_service_map(root)
+    issues: list[dict[str, str]] = []
+
+    def issue(code: str, message: str, severity: str = "error") -> None:
+        issues.append({"code": code, "message": message, "severity": severity})
+
+    files = collect_files(root, sm)
+    # Keep spec ownership checks in sync with the indexer. Source-based
+    # recommendations should follow the configured test scope.
+    advice_files = [
+        rel
+        for rel in files
+        if include_advice and (not sm.index.exclude_tests or not _is_test_path(rel))
+    ]
+    imports: set[str] = set()
+    dependencies = ""
+    if include_advice and any(s.clients for s in sm.services):
+        from axon.v1.client_discovery import discover_clients
+
+        imports, dependencies = _client_dependencies(root, advice_files)
+        enriched = discover_clients(root, sm, advice_files)
+        for service, discovered in zip(sm.services, enriched.services, strict=True):
+            for client, located in zip(service.clients, discovered.clients, strict=False):
+                if not client.paths and located.paths:
+                    issue(
+                        "client-source-paths",
+                        f"{service.id}/{client.id}: suggested paths: {located.paths}",
+                        "warning",
+                    )
     service_ids = {s.id for s in sm.services}
     spec_owners: dict[str, list[str]] = {}
     for service in sm.services:
         for pattern in service.roots:
-            if not list(root.glob(pattern)):
+            if pattern not in (".", "./") and not list(root.glob(pattern)):
                 issue("missing-root", f"{service.id}: {pattern}")
             if any(pattern.rstrip("/") == shared.rstrip("/") for shared in sm.shared):
                 issue(
@@ -84,7 +109,7 @@ def doctor(
                 or package in dependencies
                 for package in client.packages
             )
-            if client.packages and not used:
+            if include_advice and client.packages and not used:
                 issue(
                     "unused-client",
                     f"{service.id}/{client.id}: no import or BUILD dependency",
@@ -98,23 +123,47 @@ def doctor(
         for client in service.clients:
             if client.spec and "::" not in client.spec and client.spec not in spec_owners:
                 spec_owners[client.spec] = []
+    graphql_files = []
     for spec, owners in spec_owners.items():
-        if len(owners) != 1:
+        graphql = Path(spec).suffix.lower() in GRAPHQL_SUFFIXES
+        # SDL fragments can be shared between independently assembled schemas.
+        if not owners or (not graphql and len(owners) != 1):
             issue("spec-owners", f"{spec}: expected one owner, found {owners}")
         if not (root / spec).is_file():
             issue("missing-spec", spec)
+        elif graphql:
+            try:
+                path = (root / spec).resolve()
+                path.relative_to(root)
+                graphql_files.append(parse_graphql(spec, path.read_text(encoding="utf-8")))
+            except (OSError, ValueError):
+                issue("invalid-spec", f"{spec}: cannot read SDL in repository")
         else:
             try:
                 if not parse_swagger_file(spec, str(root)):
                     issue("invalid-spec", spec)
             except Exception as exc:
                 issue("invalid-spec", f"{spec}: {exc}")
+    if graphql_files:
+        # Validate complete schemas, not individual SDL files in isolation.
+        check = GraphSnapshot()
+        providers = build_schemas(check, sm.repo, sm, graphql_files, [])
+        for message in check.diagnostics:
+            if not message.endswith(": declared SDL unavailable"):
+                issue("invalid-spec", message)
+        for sid, provider in providers.items():
+            if not provider.roots and not any(f"({sid}):" in m for m in check.diagnostics):
+                issue("invalid-spec", f"{sid}: expected GraphQL SDL with a root type")
     from axon.v1.client_discovery import suggest_base_urls
     from axon.v1.onboard import hidden_service_notes
     from axon.v1.onboard_suggestions import path_base_url_suggestions
 
-    for note in hidden_service_notes(root, sm, files):
-        issue("hidden-service", note, "warning")
+    suggestions: list[str] = []
+    if include_advice:
+        for note in hidden_service_notes(root, sm, advice_files):
+            issue("hidden-service", note, "warning")
+        suggestions.extend(suggest_base_urls(root, sm, advice_files))
+        suggestions.extend(path_base_url_suggestions(root, sm, advice_files))
     for service in sm.services:
         for call in service.calls:
             path = (root / call.evidence.file).resolve()
@@ -194,10 +243,7 @@ def doctor(
         **graph_state,
         "graph_issues": graph_issues,
         "scoped_base_url_suggestions": graph_suggestions,
-        "base_url_suggestions": [
-            *suggest_base_urls(root, sm, files),
-            *path_base_url_suggestions(root, sm, files),
-        ],
+        "base_url_suggestions": suggestions,
         "ok": not any(i["severity"] == "error" for i in issues),
         "issues": issues,
         "suggested_ignores": ["**/migrations/**", "**/.venv/**", "**/node_modules/**"],

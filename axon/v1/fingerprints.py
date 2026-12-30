@@ -86,6 +86,10 @@ PARSER_FINGERPRINTS.update(dict.fromkeys(GRAPHQL_SUFFIXES, GRAPHQL_PARSER_FINGER
 INDEXER_FINGERPRINT = _modules(
     [
         "indexer",
+        "fastapi_mounts",
+        "python_sources",
+        "strawberry_resolvers",
+        "index_plugins",
         "linker",
         "endpoint_catalog",
         "repository_links",
@@ -102,8 +106,13 @@ INDEXER_FINGERPRINT = _modules(
         "indexstate",
         "swagger",
         "graphql_calls",
+        "graphql_discovery",
+        "graphql_publication",
+        "graphql_routing",
         "graphql_schema",
         "js_apollo_modules",
+        "js_graphql_clients",
+        "js_graphql_values",
     ],
     [INDEXER_VERSION, PARSER_FINGERPRINTS],
 )
@@ -114,6 +123,8 @@ STATE_FINGERPRINT = _modules(
         "link_publication",
         "persistent_publication",
         "link_inputs",
+        "graphql_inputs",
+        "graphql_publication",
         "graph",
         "facts",
         "models",

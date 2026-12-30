@@ -367,6 +367,23 @@ def test_job_stays_done_when_postcommit_progress_observer_fails(tmp_path, monkey
         assert job["result"]["warnings"]
 
 
+def test_remove_without_required_index_plugin_preserves_the_publication():
+    from axon.v1.graph import GraphSnapshot
+    from axon.v1.models import GraphNode, NodeKind
+    from axon.v1.store import MemoryStore
+
+    snap = GraphSnapshot(index_plugins=["routes"], publication_id="one")
+    snap.add_node(GraphNode(id="repo::shop", kind=NodeKind.REPO, repo_id="shop"))
+    app = create_app()
+    app.state.v1_store = MemoryStore(snap)
+    with TestClient(app) as client:
+        response = client.delete("/api/v1/repos/shop")
+        assert response.status_code == 409
+        assert "plugin" in response.json()["detail"].lower()
+        assert app.state.v1_store.load() is snap
+        assert "repo::shop" in snap.nodes
+
+
 def test_remove_accepts_slash_repo_identity(tmp_path, monkeypatch):
     from urllib.parse import quote
 
@@ -553,3 +570,17 @@ def test_model_ask_header_does_not_claim_drafting_snapshot(client, monkeypatch):
     assert response.status_code == 200
     assert response.json()["publication_id"] == ""
     assert not response.headers.get("X-Axon-Publication-Id")
+
+
+def test_expanded_api_view_reads_one_publication_and_keeps_complete_detail(client):
+    endpoint = client.get("/api/v1/apis", params={"q": "/checkout"}).json()[0]
+    params = {"endpoint_id": endpoint["id"]}
+    compact = client.get("/api/v1/api-view", params=params).json()
+    assert "page" not in compact["graph"]
+    expanded = client.get("/api/v1/api-view", params={**params, "graph_page": 1}).json()
+    assert expanded["detail"] == compact["detail"]
+    assert expanded["graph"]["publication_id"] == expanded["detail"]["publication_id"]
+    assert expanded["graph"]["page"] == 1
+    assert not expanded["graph"]["has_more"]
+    assert not expanded["graph"]["truncated"]
+    assert client.get("/api/v1/api-view", params={**params, "graph_page": -1}).status_code == 422

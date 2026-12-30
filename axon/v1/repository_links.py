@@ -10,6 +10,9 @@ from dataclasses import dataclass
 from axon.v1.endpoint_catalog import EndpointCatalog, _operation_base
 from axon.v1.facts import FileFacts, normalize_path, route_specificity
 from axon.v1.graph import GraphSnapshot
+from axon.v1.graphql_calls import link_graphql_calls
+from axon.v1.graphql_publication import GraphQLLinkInputs, provider_catalog
+from axon.v1.graphql_routing import ProviderIndex
 from axon.v1.link_inputs import PinnedCallInput, PreparedCallInput, RepoLinkInputs, RepoLinkReport
 from axon.v1.linker import (
     base_reference,
@@ -53,7 +56,7 @@ def prepare_link_inputs(
     manual_sources: dict[str, str],
     *,
     repo_id: str | None = None,
-    graphql_links: GraphSnapshot | None = None,
+    graphql_inputs: GraphQLLinkInputs | None = None,
 ) -> RepoLinkInputs:
     """Detach parser facts before any catalog-dependent filtering or binding."""
     repos = {node.repo_id for node in repo_snapshot.nodes.values() if node.kind == NodeKind.REPO}
@@ -67,10 +70,15 @@ def prepare_link_inputs(
         deepcopy(service_map),
         source_commit=repo_snapshot.commit,
         manual_sources=dict(manual_sources),
+        graphql_inputs=graphql_inputs,
     )
-    if graphql_links is not None:
-        for edge in graphql_links.edges:
-            _retain_call(inputs, edge, graphql_links.nodes.get(edge.to_id))
+    # A confirmed GraphQL execution owns its transport even if its provider
+    # or document cannot yet be resolved. Other requests on this line survive.
+    transports = {
+        (call.file, call.line, call.column, call.via.partition(".")[0])
+        for call in (graphql_inputs.calls if graphql_inputs else [])
+        if call.via in {"axios.post", "fetch"} and call.caller_id in repo_snapshot.nodes
+    }
     for facts in resolved_files:
         kind, owner = owner_of(service_map, facts.path)
         if kind == "client":
@@ -81,6 +89,8 @@ def prepare_link_inputs(
         suppressed = {d.line for d in facts.diagnostics if d.category == "Suppressed"}
         calls = {(c.caller, c.line): c for c in facts.calls}
         for raw in facts.http_calls:
+            if (facts.path, raw.line, raw.column, raw.via) in transports:
+                continue
             fact = deepcopy(raw)
             reason = ""
             if kind == "client" and not (
@@ -123,7 +133,11 @@ def prepare_link_inputs(
 
 
 def resolve_repo_links(
-    structure: GraphSnapshot, inputs: RepoLinkInputs, catalog: EndpointCatalog
+    structure: GraphSnapshot,
+    inputs: RepoLinkInputs,
+    catalog: EndpointCatalog,
+    *,
+    graphql_providers: ProviderIndex | None = None,
 ) -> RepoLinkResult:
     """Replay one caller without source IO or mutations of published objects."""
     if inputs.format_version != 1:
@@ -135,6 +149,8 @@ def resolve_repo_links(
     # Local structure only; API targets are looked up through the immutable catalog.
     pinned_targets = {pin.expected_target_id for pin in inputs.pinned}
     prepared_callers = {item.caller_id for item in inputs.prepared}
+    if inputs.graphql_inputs:
+        prepared_callers.update(call.caller_id for call in inputs.graphql_inputs.calls)
     snap = GraphSnapshot(
         nodes={
             key: node.model_copy(deep=True)
@@ -170,6 +186,7 @@ def resolve_repo_links(
         if caller_id not in snap.nodes:
             continue
         from_service = snap.nodes[caller_id].service_id
+        location = {"column": str(fact.column)} if fact.column > 0 else {}
         if fact.via == "sdk":
             target = external_node_id(
                 "SDK", fact.provider + ":" + fact.call_name.rsplit(".", 1)[-1]
@@ -192,7 +209,7 @@ def resolve_repo_links(
                     to_id=target,
                     kind=EdgeKind.CALLS_API,
                     evidence=Evidence(file=item.file, line=fact.line, rule="external:sdk"),
-                    props={"kind": "sdk", "provider": fact.provider},
+                    props={"kind": "sdk", "provider": fact.provider, **location},
                 )
             )
             continue
@@ -331,6 +348,7 @@ def resolve_repo_links(
                         "client_id": fact.client_id,
                         "base_ref": base_ref,
                         "candidates": json.dumps(candidate_ids),
+                        **location,
                         **target_scope,
                     },
                 )
@@ -399,6 +417,7 @@ def resolve_repo_links(
                         "binding_rule": fact.binding_rule,
                         "client_id": fact.client_id,
                         "callee": fact.callee,
+                        **location,
                         **expected_scope,
                         **(
                             {
@@ -421,9 +440,32 @@ def resolve_repo_links(
     # Reference pinned externals before consensus prunes unused placeholders.
     # Only newly resolved sites may vote in or receive fresh consensus inference.
     _replay_pinned(snap, inputs, catalog)
+    if inputs.graphql_inputs and inputs.graphql_inputs.calls:
+        if graphql_providers is None:
+            graphql_providers = provider_catalog(
+                structure, {**structure.link_inputs, repo_id: inputs}
+            )
+        # As with pins, report only diagnostics that survive manual suppressions.
+        links = GraphSnapshot()
+        link_graphql_calls(
+            links,
+            repo_id,
+            sm,
+            {svc: p for (repo, svc), p in graphql_providers.items() if repo == repo_id},
+            [call for call in inputs.graphql_inputs.calls if call.caller_id in snap.nodes],
+            foreign_providers=graphql_providers,
+        )
+        snap.nodes.update(links.nodes)
+        snap.edges.extend(links.edges)
     reconcile_path_fallbacks(snap, fresh_edges, catalog=index)
     add_manual_calls(snap, repo_id, sm, sources, catalog=catalog)
     suppress_edges(snap, repo_id, sm, catalog=catalog)
+    # Foreign targets are needed for coverage and GraphQL deduplication by
+    # invocation column. Add them only after all caller-local matching.
+    for edge in snap.edges:
+        if edge.kind == EdgeKind.CALLS_API and edge.to_id not in snap.nodes:
+            if endpoint := catalog.get_node(edge.to_id):
+                snap.nodes[endpoint.id] = endpoint
     snap.dedupe_edges()
     edges = [edge for edge in snap.edges if edge.kind == EdgeKind.CALLS_API]
     for edge in edges:
@@ -434,16 +476,11 @@ def resolve_repo_links(
             edge.props.setdefault("owner_file", edge.evidence.file or snap.nodes[edge.from_id].file)
     # Derive unresolved output from surviving edges, after consensus/suppression.
     snap.unresolved = unresolved_messages(snap, edges)
-    # A temporary reporting view contains targets, never the caller's structure.
-    report_view = GraphSnapshot(nodes=dict(snap.nodes), edges=list(snap.edges))
-    for edge in edges:
-        if endpoint := catalog.get_node(edge.to_id):
-            report_view.nodes[endpoint.id] = endpoint
     return RepoLinkResult(
         edges,
         {key: node for key, node in snap.nodes.items() if node.kind == NodeKind.EXTERNAL_API},
         RepoLinkReport(
-            list(snap.unresolved), list(snap.diagnostics), report_view.coverage_by_service(repo_id)
+            list(snap.unresolved), list(snap.diagnostics), snap.coverage_by_service(repo_id)
         ),
     )
 
@@ -457,7 +494,12 @@ def unresolved_messages(snap: GraphSnapshot, edges: list[GraphEdge]) -> list[str
     messages = []
     for edge in edges:
         node = snap.nodes.get(edge.to_id)
-        if node is None or node.kind != NodeKind.EXTERNAL_API or node.props.get("kind") == "sdk":
+        if (
+            node is None
+            or node.kind != NodeKind.EXTERNAL_API
+            or node.props.get("kind") == "sdk"
+            or edge.props.get("external_provider")
+        ):
             continue
         entry_id = edge.props.get("entry_id", "")
         expected = node.props.get("target_endpoint", "")
@@ -488,7 +530,7 @@ def unresolved_messages(snap: GraphSnapshot, edges: list[GraphEdge]) -> list[str
 
 
 def _replay_pinned(snap: GraphSnapshot, inputs: RepoLinkInputs, catalog: EndpointCatalog) -> None:
-    if not inputs.complete or inputs.origin == "legacy" or inputs.pinned:
+    if not inputs.complete or inputs.origin == "legacy" or inputs.pinned or inputs.graphql_calls:
         snap.diagnostics.append(
             f"{inputs.repo_id}: link-inputs-missing: legacy caller inputs incomplete; "
             "re-index repository"
@@ -528,7 +570,7 @@ def _replay_pinned(snap: GraphSnapshot, inputs: RepoLinkInputs, catalog: Endpoin
 
 
 def _retain_call(inputs: RepoLinkInputs, edge: GraphEdge, target: GraphNode | None) -> None:
-    """Keep source-local GraphQL sites and historical pins out of HTTP matching."""
+    """Keep historical pins out of HTTP and GraphQL matching."""
     calls = inputs.graphql_calls if edge.props.get("protocol") == "graphql" else inputs.pinned
     calls.append(
         PinnedCallInput(
@@ -564,6 +606,11 @@ def _legacy_inputs(snapshot: GraphSnapshot, repo: str) -> RepoLinkInputs:
     return inputs
 
 
+def is_replacement_node(node: GraphNode, repos: set[str]) -> bool:
+    """Only unowned externals are shared. Deltas carry foreign callers' placeholders too."""
+    return node.repo_id in repos or (node.kind == NodeKind.EXTERNAL_API and not node.repo_id)
+
+
 def reconcile_repositories(
     current: GraphSnapshot,
     replacements: GraphSnapshot,
@@ -578,7 +625,7 @@ def reconcile_repositories(
         {
             key: node
             for key, node in replacements.nodes.items()
-            if node.repo_id in replace_repo_ids or node.kind == NodeKind.EXTERNAL_API
+            if is_replacement_node(node, replace_repo_ids)
         }
     )
     edges = [
@@ -661,8 +708,9 @@ def reconcile_repositories(
         publication_id=replacements.publication_id or current.publication_id,
     )
     catalog = EndpointCatalog.from_snapshot(snap)
+    graphql_providers = provider_catalog(snap, inputs)
     for repo, retained in inputs.items():
-        result = resolve_repo_links(snap, retained, catalog)
+        result = resolve_repo_links(snap, retained, catalog, graphql_providers=graphql_providers)
         # Updating containers avoids GraphSnapshot.add_node's in-place prop merge.
         snap.nodes.update(result.placeholders)
         snap.edges.extend(result.edges)

@@ -27,6 +27,38 @@ def test_focused_report_empty_delta():
     assert report["coverage"] == {}
 
 
+def test_repository_view_keeps_plugin_order_and_outgoing_flow_targets():
+    from axon.v1.models import AsyncFlow, GraphNode, NodeKind
+    from axon.v1.scoped_index import repository_view
+
+    snap = GraphSnapshot(index_plugins=["routes", "events"])
+    for repo in ("shop", "billing"):
+        snap.add_node(GraphNode(id=f"repo::{repo}", kind=NodeKind.REPO, repo_id=repo))
+        snap.add_node(GraphNode(id=f"send::{repo}", kind=NodeKind.SYMBOL, repo_id=repo))
+    flow = AsyncFlow(
+        source_id="send::shop",
+        target_id="send::billing",
+        kind="event",
+        channel="orders",
+        file="app.py",
+        line=2,
+        target_file="app.py",
+        target_line=3,
+        rule="publish",
+        plugin="events",
+    )
+    incoming = flow.model_copy(update={"source_id": flow.target_id, "target_id": flow.source_id})
+    snap.async_flows = [flow, incoming]
+    view = repository_view(snap, "shop")
+    assert view.index_plugins == ["routes", "events"]
+    assert view.async_flows == [flow]
+    assert set(view.nodes) == {"repo::shop", flow.source_id, flow.target_id}
+    view.async_flows[0].channel = "other"
+    view.index_plugins.clear()
+    assert snap.async_flows[0].channel == "orders"
+    assert snap.index_plugins == ["routes", "events"]
+
+
 def test_scoped_publish_forces_fresh_parse_and_keeps_other_service(tmp_path, monkeypatch):
     from axon.v1 import indexer
     from axon.v1.incremental import index_and_publish

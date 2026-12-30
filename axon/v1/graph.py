@@ -15,9 +15,11 @@ from typing import Any
 
 from pydantic import BaseModel, Field, PrivateAttr, field_validator
 
+from axon.v1.diagram import caller_pages, handler_pages, page_at
 from axon.v1.link_inputs import PublicationStats, RepoLinkInputs, RepoLinkReport
 from axon.v1.models import (
     GRAPH_SCHEMA_VERSION,
+    AsyncFlow,
     EdgeKind,
     GraphEdge,
     GraphNode,
@@ -62,6 +64,8 @@ class GraphSnapshot(BaseModel):
     link_inputs: dict[str, RepoLinkInputs] = Field(default_factory=dict)
     link_reports: dict[str, RepoLinkReport] = Field(default_factory=dict)
     publication_id: str = ""
+    index_plugins: list[str] = Field(default_factory=list)
+    async_flows: list[AsyncFlow] = Field(default_factory=list)
     publication_stats: PublicationStats = Field(default_factory=PublicationStats)
 
     @field_validator("schema_version", mode="before")
@@ -72,7 +76,11 @@ class GraphSnapshot(BaseModel):
     def complete_link_inputs(self, repo: str) -> bool:
         inputs = self.link_inputs.get(repo)
         return bool(
-            inputs and inputs.complete and inputs.origin == "prepared" and not inputs.pinned
+            inputs
+            and inputs.complete
+            and inputs.origin == "prepared"
+            and not inputs.pinned
+            and not inputs.graphql_calls
         )
 
     def source_diagnostics(self, repo: str) -> list[str]:
@@ -171,15 +179,14 @@ class GraphSnapshot(BaseModel):
         self._invalidate_edge_indexes()
 
     def dedupe_edges(self) -> None:
-        seen: set[tuple[str, str, str, int, str]] = set()
+        seen: set[tuple[str, str, str, int, str, str]] = set()
         out: list[GraphEdge] = []
         for e in self.edges:
-            column = ""
-            if e.kind == EdgeKind.CALLS_API and "column" in e.props:
-                target = self.nodes.get(e.to_id)
-                if target is not None and is_graphql(target):
-                    column = e.props["column"]
-            key = (e.from_id, e.to_id, e.kind.value, e.evidence.line, column)
+            column = e.props.get("column", "") if e.kind == EdgeKind.CALLS_API else ""
+            # Alternatives of a conditional document can select the same
+            # field from distinct source definitions at one invocation.
+            operation = e.props.get("operation_location", "") if column else ""
+            key = (e.from_id, e.to_id, e.kind.value, e.evidence.line, column, operation)
             if key not in seen:
                 seen.add(key)
                 out.append(e)
@@ -405,6 +412,7 @@ class GraphSnapshot(BaseModel):
                 or target is None
                 or target.kind != NodeKind.EXTERNAL_API
                 or target.props.get("kind") == "sdk"
+                or edge.props.get("external_provider")
             ):
                 continue
             caller = self.nodes.get(edge.from_id)
@@ -460,7 +468,7 @@ class GraphSnapshot(BaseModel):
                     "outbound_external": 0,
                 },
             )
-            if target.props.get("kind") == "sdk":
+            if target.props.get("kind") == "sdk" or e.props.get("external_provider"):
                 cov["external_dependencies"] = cov.get("external_dependencies", 0) + 1
                 continue
             if target.kind == NodeKind.API_ENDPOINT:
@@ -632,12 +640,14 @@ class GraphSnapshot(BaseModel):
         max_symbols: int = 80,
         max_callers: int = 50,
         max_owners_per_caller: int = 4,
+        graph_page: int = 0,
     ) -> dict[str, Any]:
         """Bounded ego-graph; outbound paths are admitted whole or omitted.
 
         Traversal metadata counts reachable symbols/callers before truncation.
         The caller band has an independent hard budget of 80 nodes, and the
         outbound target band is bounded by the symbol budget as well.
+        Positive graph_page selects an expanded page with fixed budgets.
         """
         ep = self.nodes.get(endpoint_id)
         if ep is None:
@@ -681,38 +691,46 @@ class GraphSnapshot(BaseModel):
                 parents[edge.to_id] = cur
                 distances[edge.to_id] = distances[cur] + 1
                 queue.append(edge.to_id)
-        selected = {h.id for h in handlers[:max_symbols]}
         outbound = self.outbound_calls(endpoint_id)
-        accepted_outbound: list[tuple[GraphEdge, GraphNode]] = []
-        target_ids: set[str] = set()
-        for edge, target in sorted(
-            outbound,
-            key=lambda pair: (distances.get(pair[0].from_id, 13), pair[1].id, pair[0].from_id),
-        ):
-            spine: set[str] = set()
-            ancestor: str | None = edge.from_id
-            while ancestor is not None and ancestor in parents:
-                spine.add(ancestor)
-                ancestor = parents[ancestor]
-            if (
-                not spine
-                or len(selected | spine) > max_symbols
-                or (target.id not in target_ids and len(target_ids) >= max_symbols)
+        page_info: dict[str, int | bool] = {}
+        internal_calls: set[tuple[str, str]] | None = None
+        if graph_page > 0:
+            page, number, more = page_at(handler_pages(parents, out, outbound), graph_page)
+            selected = page.symbols
+            internal_calls = page.calls
+            accepted_outbound = page.outbound
+        else:
+            selected = {h.id for h in handlers[:max_symbols]}
+            accepted_outbound = []
+            target_ids: set[str] = set()
+            for edge, target in sorted(
+                outbound,
+                key=lambda pair: (distances.get(pair[0].from_id, 13), pair[1].id, pair[0].from_id),
             ):
-                truncated = True
-                continue
-            selected |= spine
-            target_ids.add(target.id)
-            accepted_outbound.append((edge, target))
-        # Fill with shallow helpers only after preserving outbound spines.
-        display_depth = min(12, max(1, depth * 3))
-        for sid in parents:
-            if len(selected) >= max_symbols:
-                break
-            parent = parents[sid]
-            if distances[sid] <= display_depth and (parent is None or parent in selected):
-                selected.add(sid)
-        truncated |= len(selected) < len(parents)
+                spine: set[str] = set()
+                ancestor: str | None = edge.from_id
+                while ancestor is not None and ancestor in parents:
+                    spine.add(ancestor)
+                    ancestor = parents[ancestor]
+                if (
+                    not spine
+                    or len(selected | spine) > max_symbols
+                    or (target.id not in target_ids and len(target_ids) >= max_symbols)
+                ):
+                    truncated = True
+                    continue
+                selected |= spine
+                target_ids.add(target.id)
+                accepted_outbound.append((edge, target))
+            # Fill with shallow helpers only after preserving outbound spines.
+            display_depth = min(12, max(1, depth * 3))
+            for sid in parents:
+                if len(selected) >= max_symbols:
+                    break
+                parent = parents[sid]
+                if distances[sid] <= display_depth and (parent is None or parent in selected):
+                    selected.add(sid)
+            truncated |= len(selected) < len(parents)
         for sid in parents:
             if sid in selected:
                 nodes[sid] = self.nodes[sid]
@@ -722,6 +740,8 @@ class GraphSnapshot(BaseModel):
             if sid not in selected:
                 continue
             for edge in out.get(sid, []):
+                if internal_calls is not None and (sid, edge.to_id) not in internal_calls:
+                    continue
                 if edge.kind == EdgeKind.CALLS and edge.to_id in selected:
                     link(sid, edge.to_id, "CALLS")
         call_sites: dict[tuple[str, str], list[GraphEdge]] = {}
@@ -738,22 +758,33 @@ class GraphSnapshot(BaseModel):
         for site, caller in callers:
             inbound_sites.setdefault(caller.id, []).append(site)
         caller_ids = list(inbound_sites)
-        accepted_callers = caller_ids[:max_callers]
-        band: set[str] = set(accepted_callers)
-        for sid in accepted_callers:
+        if graph_page > 0:
+            chosen, caller_number, caller_more = page_at(
+                caller_pages(caller_ids, self.endpoint_of_symbol), graph_page
+            )
+            page_info = {"page": max(number, caller_number), "has_more": more or caller_more}
+            truncated = number > 1 or caller_number > 1 or more or caller_more
+        else:
+            chosen = {}
+            band = set(caller_ids[:max_callers])
+            for sid in caller_ids[:max_callers]:
+                chosen[sid] = []
+                owners = self.endpoint_of_symbol(sid)
+                if len(owners) > max_owners_per_caller:
+                    truncated = True
+                for owner in owners[:max_owners_per_caller]:
+                    if owner.id not in band and len(band) >= 80:
+                        truncated = True
+                        continue
+                    band.add(owner.id)
+                    chosen[sid].append(owner)
+            truncated |= len(chosen) < len(caller_ids)
+        for sid, owners in chosen.items():
             nodes[sid] = self.nodes[sid]
             link(sid, ep.id, "CALLS_API", inbound_sites[sid])
-            owners = self.endpoint_of_symbol(sid)
-            if len(owners) > max_owners_per_caller:
-                truncated = True
-            for owner in owners[:max_owners_per_caller]:
-                if owner.id not in band and len(band) >= 80:
-                    truncated = True
-                    continue
-                band.add(owner.id)
+            for owner in owners:
                 nodes[owner.id] = owner
                 link(owner.id, sid, "HANDLES_CHAIN")
-        truncated |= len(accepted_callers) < len(caller_ids)
         svc = self.nodes.get(f"service::{ep.repo_id}::{ep.service_id}")
         if svc is not None:
             nodes[svc.id] = svc
@@ -780,4 +811,5 @@ class GraphSnapshot(BaseModel):
             "truncated": truncated,
             "total_symbols": len(parents),
             "total_callers": len(caller_ids),
+            **page_info,
         }

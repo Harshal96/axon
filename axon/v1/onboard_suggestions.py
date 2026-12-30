@@ -11,7 +11,7 @@ from axon.v1.linker import EndpointIndex, url_path
 from axon.v1.models import GraphNode, NodeKind, endpoint_node_id
 from axon.v1.parse_python import parse_python
 from axon.v1.servicemap import ServiceMap, owner_of
-from axon.v1.source_languages import is_source_path
+from axon.v1.source_languages import GRAPHQL_SUFFIXES, is_source_path
 from axon.v1.swagger import parse_swagger_file
 
 
@@ -48,6 +48,8 @@ def path_base_url_suggestions(root: Path, sm: ServiceMap, files: list[str]) -> l
             endpoint(sid, route.method, route.path)
     for service in sm.services:
         for spec in service.specs:
+            if Path(spec).suffix.lower() in GRAPHQL_SUFFIXES:
+                continue
             try:
                 document = parse_swagger_file(spec, str(root))
             except (OSError, ValueError):

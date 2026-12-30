@@ -93,6 +93,7 @@ class HttpFact:
     bound: dict[str, str] = field(default_factory=dict)
     provider: str = ""
     callee: str = ""
+    column: int = 0  # one-based when available, to distinguish same-line transports
 
 
 MAX_DIAGNOSTICS_PER_FILE = 10

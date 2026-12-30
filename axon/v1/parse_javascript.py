@@ -423,6 +423,12 @@ def parse_javascript(path: str, text: str) -> FileFacts:
                 if len(args) == 1 and (module := literal(args[0])):
                     facts.imports.append(module)
             continue
+        else:
+            fact = facts.js_import_calls[-1].request
+        if fact is not None:
+            # GraphQL locations count characters, tree-sitter counts bytes.
+            start = call.start_byte - call.start_point.column
+            fact.column = len(data[start : call.start_byte].decode()) + 1
         module_calls |= caller == _MODULE
     if module_calls:
         facts.symbols.append(SymFact(_MODULE, _MODULE, "FUNCTION", 1, root.end_point.row + 1))
