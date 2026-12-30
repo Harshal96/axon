@@ -10,8 +10,6 @@ import { consumedSummary } from "../../base/consumed.ts";
 
 export type AskEngine = Live.AskEngine;
 
-export const probe: typeof Live.probe = async () => true;
-
 export const fetchServices: typeof Live.fetchServices = async () => DEMO_SERVICES;
 
 export const fetchApis: typeof Live.fetchApis = async (service = "", q = "", repo = "") =>

@@ -22,6 +22,10 @@ Prerequisites: Python 3.11+ with [`uv`](https://docs.astral.sh/uv/). The
 web UI additionally needs Node.js 22+ and npm. Docker is optional and only
 needed for the Neo4j-backed store.
 
+The [web client](web/README.md) includes a pinned Arc UI package with
+its own license and third-party notices. The MIT license for Axon
+does not extend to that package.
+
 ```bash
 git clone https://github.com/Harshal96/axon.git
 cd axon

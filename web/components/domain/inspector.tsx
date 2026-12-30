@@ -1,225 +1,146 @@
-/* NodeInspector — the right sidebar that opens when a graph node is
- *  clicked. Two tabs today (Info, Interact); this is the panel future
- *  per-node surfaces (edit, runs, comments…) should plug into as
- *  additional tabs — add the tab here, not a new floating UI.
- *
- *  Everything shown is derived from the node + the ego graph it was
- *  clicked in; actions route through the app's real navigation. */
-import { useState } from "react";
+import type { ReactNode } from "react";
+import { ArrowDownLeft, ArrowUpRight, Bot, Boxes, Crosshair, ScanSearch } from "lucide-react";
 import {
-  ArrowDownLeft, ArrowUpRight, Bot, Boxes, Check, Copy, Crosshair,
-  ScanSearch, X,
-} from "lucide-react";
-import type { ApiGraph, GEdge, GNode, Route } from "@base/types";
+  ButtonLink, Chip, CopyButton, DescriptionList, InspectorPanel, List, ListItem, Tabs, type DescriptionItem,
+} from "@arc-ui/react";
 import { apiOperation, apiQuestionRef, nodeLabel } from "@base/catalog";
 import { egoEdges } from "@base/layout";
 import { functionRoute } from "@base/routing";
 import { evidenceLabel } from "@base/utils";
+import type { ApiGraph, GNode, Route } from "@base/types";
+import { useNavigation } from "../nav/navigation";
 import { MethodChip, SourceChip } from "./catalog";
 
-type Tab = "info" | "interact";
+const mono = (text: ReactNode) => <span className="mono">{text}</span>;
 
-function Row({ k, children, mono }: {
-  k: string; children: React.ReactNode; mono?: boolean;
-}) {
-  return (
-    <div className="insp-row">
-      <span className="insp-k">{k}</span>
-      <span className={`insp-v ${mono ? "mono" : ""}`}>{children}</span>
-    </div>
-  );
+const copyable = (text: string, label: string) => (
+  <span className="mono">{text} <CopyButton label={label} value={text} /></span>
+);
+
+const ownFacts = (node: GNode): DescriptionItem[] => {
+  const { kind, props } = node;
+  const graphql = props.protocol === "graphql";
+  if (kind === "Symbol") return [{ label: "Symbol", value: mono(props.qualified || node.name) }];
+  if (kind === "ExternalApi") return graphql ? [{ label: "Protocol", value: "GraphQL" }] : [
+    { label: "Host", value: props.host && mono(props.host) },
+    { label: "URL", value: props.path && mono(props.path) },
+  ];
+  if (kind !== "ApiEndpoint") return [];
+  return [
+    { label: "Endpoint", value: mono(nodeLabel(node)) },
+    graphql ? { label: "Declaration", value: mono(props.signature || props.coordinate) }
+      : { label: "Handler", value: props.operation_id && mono(props.operation_id) },
+    { label: "Source", value: <SourceChip api={node} /> },
+    ...(props.deprecated === "true"
+      ? [{ label: "Status", value: <Chip mono={false} tone="off">deprecated in spec</Chip> }] : []),
+  ];
+};
+
+/** What the index knows about a node. */
+function facts(node: GNode): DescriptionItem[] {
+  const { framework, language } = node.props;
+  return [
+    ...ownFacts(node),
+    { label: "Service", value: node.service_id || "external" },
+    { label: "Repo", value: node.repo_id },
+    ...(node.file ? [{ label: "Location", value: copyable(`${node.file}:${node.line_start}`, "Copy location") }] : []),
+    ...(framework ? [{ label: "Framework", value: framework }] : []),
+    ...(language ? [{ label: "Language", value: language }] : []),
+    { label: "Node ID", value: copyable(node.id, "Copy node ID") },
+  ];
 }
 
-function CopyBtn({ text, label }: { text: string; label: string }) {
-  const [copied, setCopied] = useState(false);
-  return (
-    <button type="button" className="iconbtn sm" aria-label={label} title={label}
-      onClick={() => {
-        void navigator.clipboard?.writeText(text).catch(() => undefined);
-        setCopied(true);
-        window.setTimeout(() => setCopied(false), 1400);
-      }}>
-      {copied ? <Check size={12} aria-hidden /> : <Copy size={12} aria-hidden />}
-    </button>
-  );
+/** Pages and questions about a node. */
+function actions(node: GNode, isCenter: boolean): { icon: ReactNode; label: string; to: Route }[] {
+  const { id, kind, repo_id: repo, service_id: service } = node;
+  const ask = (label: string, q: string) => ({ icon: <Bot size={14} aria-hidden />, label, to: { kind: "ask", q, repo } as Route });
+  return [
+    ...(kind === "ApiEndpoint" ? [
+      ...(isCenter ? [] : [
+        { icon: <Crosshair size={14} aria-hidden />, label: "Centre flow on this API", to: { kind: "api", id } as Route },
+      ]),
+      ask(`Ask who calls ${nodeLabel(node)}`, `Who calls ${apiQuestionRef(node)}?`),
+      ask("Ask what this API calls", `What services does ${apiQuestionRef(node)} call?`),
+      ask("Ask if it can be deprecated", `Can ${apiQuestionRef(node)} be deprecated?`),
+    ] : []),
+    ...(kind === "Symbol" ? [
+      { icon: <ScanSearch size={14} aria-hidden />, label: "Find APIs including this function", to: functionRoute(node) },
+      ask("Ask which APIs include it", `Which APIs include the function ${JSON.stringify(id)}?`),
+    ] : []),
+    ...(service ? [{
+      icon: <Boxes size={14} aria-hidden />, label: kind === "Service" ? `Open ${service}` : `Open service ${service}`,
+      to: { kind: "service", id: service, repo } as Route,
+    }] : []),
+  ];
 }
 
-export function NodeInspector({ node, graph, centerId, onClose, onSelect, openApi, go }: {
+/** Details of a node in the flow of an API. Goes into `WithInspector`, with a key per node. */
+export function NodeInspector({ node, graph, centerId, onClose, onSelect }: {
   node: GNode;
   graph: ApiGraph;
   centerId: string;
   onClose: () => void;
   onSelect: (id: string) => void;
-  openApi: (id: string) => void;
-  go: (r: Route) => void;
 }) {
-  const [tab, setTab] = useState<Tab>("info");
-  const byId = new Map(graph.nodes.map((n) => [n.id, n]));
-  /* Same cleaned edge set the canvas draws (no handler self-edges). */
-  const edges = egoEdges(graph.edges, centerId);
-  const incoming = edges.filter((e) => e.to_id === node.id);
-  const outgoing = edges.filter((e) => e.from_id === node.id);
-  const isCenter = node.id === centerId;
+  const { href } = useNavigation();
+  const nodes = new Map(graph.nodes.map((n) => [n.id, n]));
+  // The same cleaned edges that the graph draws.
+  const connections = egoEdges(graph.edges, centerId).flatMap((edge) => {
+    const inbound = edge.to_id === node.id;
+    const other = nodes.get(inbound ? edge.from_id : edge.to_id);
+    return other && (inbound || edge.from_id === node.id) ? [{ edge, other, inbound }] : [];
+  }).sort((a, b) => Number(b.inbound) - Number(a.inbound));
   const isApi = node.kind === "ApiEndpoint";
-  const ask = (q: string) => go({ kind: "ask", q, repo: node.repo_id });
-  const identity = JSON.stringify(node.id);
-
-  const actions: { icon: React.ReactNode; label: string; run: () => void; disabled?: boolean }[] = [];
-  if (isApi) {
-    actions.push({
-      icon: <Crosshair size={14} aria-hidden />, label: "Centre flow on this API",
-      run: () => openApi(node.id), disabled: isCenter,
-    });
-    actions.push({
-      icon: <Bot size={14} aria-hidden />,
-      label: `Ask who calls ${nodeLabel(node)}`,
-      run: () => ask(`Who calls ${apiQuestionRef(node)}?`),
-    });
-    actions.push({
-      icon: <Bot size={14} aria-hidden />,
-      label: "Ask what this API calls",
-      run: () => ask(`What services does ${apiQuestionRef(node)} call?`),
-    });
-    actions.push({
-      icon: <Bot size={14} aria-hidden />,
-      label: "Ask if it can be deprecated",
-      run: () => ask(`Can ${apiQuestionRef(node)} be deprecated?`),
-    });
-  }
-  if (node.kind === "Symbol") {
-    actions.push({
-      icon: <ScanSearch size={14} aria-hidden />, label: "Find APIs including this function",
-      run: () => go(functionRoute(node)),
-    });
-    actions.push({
-      icon: <Bot size={14} aria-hidden />, label: "Ask which APIs include it",
-      run: () => ask(`Which APIs include the function ${identity}?`),
-    });
-  }
-  if (node.kind === "Service") {
-    actions.push({
-      icon: <Boxes size={14} aria-hidden />, label: `Open ${node.service_id}`,
-      run: () => go({ kind: "service", id: node.service_id, repo: node.repo_id }),
-    });
-  } else if (node.service_id) {
-    actions.push({
-      icon: <Boxes size={14} aria-hidden />, label: `Open service ${node.service_id}`,
-      run: () => go({ kind: "service", id: node.service_id, repo: node.repo_id }),
-    });
-  }
-
+  const isCenter = node.id === centerId;
+  const links = actions(node, isCenter);
   return (
-    <aside className="inspector" aria-label={`Inspector for ${nodeLabel(node)}`}>
-      <div className="insp-head">
-        <span className="chip tone-accent">{node.kind}</span>
-        {isApi && <MethodChip method={apiOperation(node)} />}
-        {isCenter && <span className="chip">centred API</span>}
-        <span className="spacer" />
-        <button type="button" className="iconbtn sm" aria-label="Close inspector"
-          title="Close (Esc)" onClick={onClose}>
-          <X size={14} aria-hidden />
-        </button>
+    <InspectorPanel label={`Inspector for ${nodeLabel(node)}`} title={mono(nodeLabel(node))} onClose={onClose}>
+      <div className="stack">
+        <div className="row wrap">
+          <Chip tone="accent">{node.kind}</Chip>
+          {isApi && <MethodChip method={apiOperation(node)} />}
+          {isCenter && <Chip mono={false}>centred API</Chip>}
+        </div>
+        <Tabs label="Inspector tabs" items={[
+          {
+            value: "info", label: "Info", content: (
+              <div className="stack">
+                {isApi && !isCenter && <ButtonLink href={href({ kind: "api", id: node.id })}>
+                  <ArrowUpRight size={14} aria-hidden /> Open API page</ButtonLink>}
+                <DescriptionList items={facts(node)} />
+                <h3 className="t-label">Connections in this flow</h3>
+                {connections.length === 0 ? <p className="dim t-sm">No edges in this graph.</p> : (
+                  <List label="Connections in this flow" className="flush">
+                    {connections.map(({ edge, other, inbound }, i) => (
+                      <ListItem key={i} onOpen={() => onSelect(other.id)}
+                        icon={inbound ? <ArrowDownLeft size={13} /> : <ArrowUpRight size={13} />}
+                        title={mono(nodeLabel(other))}
+                        sub={<>
+                          {other.repo_id && `${other.repo_id}::${other.service_id} · `}{edge.kind.toLowerCase()}
+                          {edge.sites?.map(({ evidence, props }, n) => (
+                            <div key={n}>
+                              {evidence?.file && `${evidence.file}:${evidence.line} · `}{evidenceLabel(evidence?.rule, props)}
+                            </div>
+                          ))}
+                        </>} />
+                    ))}
+                  </List>
+                )}
+              </div>
+            ),
+          },
+          {
+            value: "interact", label: "Interact", content: (
+              <div className="stack">
+                {links.map(({ icon, label, to }) => <ButtonLink key={label} href={href(to)}>{icon} {label}</ButtonLink>)}
+                {!links.length && <p className="dim t-sm">No actions for this node yet.</p>}
+                <p className="dim t-sm">Per-node actions live in this tab. Future node surfaces
+                  (runs, edits, comments) plug in here.</p>
+              </div>
+            ),
+          },
+        ]} />
       </div>
-      <h2 className="insp-title mono">{nodeLabel(node)}</h2>
-      <div className="insp-tabs" role="tablist" aria-label="Inspector tabs">
-        {(["info", "interact"] as const).map((t) => (
-          <button key={t} role="tab" aria-selected={tab === t}
-            className={`pill ${tab === t ? "on" : ""}`} onClick={() => setTab(t)}>
-            {t === "info" ? "Info" : "Interact"}
-          </button>))}
-      </div>
-      <div className="insp-body">
-        {tab === "info" && (<>
-          {isApi && !isCenter && (
-            <button type="button" className="btn insp-action" onClick={() => openApi(node.id)}
-              style={{ marginBottom: 10 }}>
-              <ArrowUpRight size={14} aria-hidden /><span className="grow">Open API page</span>
-            </button>)}
-          {isApi && <>
-            <Row k="Endpoint" mono>{nodeLabel(node)}</Row>
-            {node.props.protocol === "graphql"
-              ? <Row k="Declaration" mono>{node.props.signature || node.props.coordinate}</Row>
-              : <Row k="Handler" mono>{node.props.operation_id || "—"}</Row>}
-            <Row k="Source"><SourceChip api={node} /></Row>
-            {node.props.deprecated === "true" && (
-              <Row k="Status"><span className="chip tone-off">deprecated in spec</span></Row>)}
-          </>}
-          {node.kind === "Symbol" && (
-            <Row k="Symbol" mono>{node.props.qualified || node.name}</Row>)}
-          {node.kind === "ExternalApi" && node.props.protocol === "graphql" && (
-            <Row k="Protocol">GraphQL</Row>)}
-          {node.kind === "ExternalApi" && node.props.protocol !== "graphql" && <>
-            <Row k="Host" mono>{node.props.host || "—"}</Row>
-            <Row k="URL" mono>{node.props.path || "—"}</Row>
-          </>}
-          <Row k="Service">{node.service_id || "external"}</Row>
-          <Row k="Repo">{node.repo_id || "—"}</Row>
-          {node.file && <Row k="Location" mono>
-            <span className="insp-loc">{node.file}:{node.line_start}
-              <CopyBtn text={`${node.file}:${node.line_start}`} label="Copy location" />
-            </span></Row>}
-          {node.props.framework && <Row k="Framework">{node.props.framework}</Row>}
-          {node.props.language && <Row k="Language">{node.props.language}</Row>}
-          <Row k="Node ID" mono>
-            <span className="insp-loc">
-              <span className="insp-id">{node.id}</span>
-              <CopyBtn text={node.id} label="Copy node ID" />
-            </span></Row>
-
-          <h3 className="t-label insp-sub">Connections in this flow</h3>
-          {incoming.length === 0 && outgoing.length === 0 && (
-            <p className="dim t-sm">No edges in this graph.</p>)}
-          {incoming.map((e, i) => {
-            const other = byId.get(e.from_id);
-            if (!other) return null;
-            return (
-              <button key={`in-${i}`} className="attn-row" onClick={() => onSelect(other.id)}>
-                <ArrowDownLeft size={13} aria-hidden />
-                <span className="grow">
-                  <span className="mono t-sm">{nodeLabel(other)}</span>
-                  <ConnectionSummary other={other} edge={e} />
-                </span>
-              </button>);
-          })}
-          {outgoing.map((e, i) => {
-            const other = byId.get(e.to_id);
-            if (!other) return null;
-            return (
-              <button key={`out-${i}`} className="attn-row" onClick={() => onSelect(other.id)}>
-                <ArrowUpRight size={13} aria-hidden />
-                <span className="grow">
-                  <span className="mono t-sm">{nodeLabel(other)}</span>
-                  <ConnectionSummary other={other} edge={e} />
-                </span>
-              </button>);
-          })}
-        </>)}
-        {tab === "interact" && (<>
-          <div className="stack">
-            {actions.map((a) => (
-              <button key={a.label} className="btn insp-action" disabled={a.disabled}
-                onClick={a.run}>
-                {a.icon}<span className="grow">{a.label}</span>
-              </button>))}
-            {actions.length === 0 && (
-              <p className="dim t-sm">No actions for this node yet.</p>)}
-          </div>
-          <p className="dim t-sm insp-note">
-            Per-node actions live in this tab. Future node surfaces
-            (runs, edits, comments) plug in here.
-          </p>
-        </>)}
-      </div>
-    </aside>
+    </InspectorPanel>
   );
-}
-
-function ConnectionSummary({ other, edge }: { other: GNode; edge: GEdge }) {
-  return <>
-    <span className="dim t-sm"> · {other.repo_id ? `${other.repo_id}::${other.service_id} · ` : ""}{edge.kind.toLowerCase()}</span>
-    {edge.sites?.map((site, i) => <span key={i} className="connection-site dim t-sm">
-      {site.evidence?.file ? `${site.evidence.file}:${site.evidence.line} · ` : ""}
-      {evidenceLabel(site.evidence?.rule, site.props)}
-    </span>)}
-  </>;
 }

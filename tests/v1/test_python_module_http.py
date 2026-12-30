@@ -54,6 +54,24 @@ def test_ordinary_expressions_do_not_create_module_evidence(code):
     assert not any(s.qualified == "<module>" for s in facts.symbols)
 
 
+def test_lambda_parameters_shadow_routes_without_leaking_http_scope():
+    facts = parse_python(
+        "app.py",
+        """import httpx
+from fastapi import FastAPI
+app = FastAPI()
+def handler(): pass
+register = lambda app, value=httpx.get("/default"): (
+    app.router.add_api_route("/shadowed", handler), httpx.get("/deferred")
+)
+app.router.add_api_route("/ready", handler)
+httpx.get("/after")
+""",
+    )
+    assert [route.path for route in facts.routes] == ["/ready"]
+    assert [call.url for call in facts.http_calls] == ["/default", "/after"]
+
+
 def test_module_calls_have_graph_evidence_and_test_files_stay_excluded(tmp_path):
     (tmp_path / "axon.yaml").write_text("repo: sample\nservices: [{id: shop, roots: ['.']}]\n")
     (tmp_path / "bootstrap.py").write_text(

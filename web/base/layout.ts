@@ -7,7 +7,7 @@
  *   3 outbound APIs / external APIs
  *
  * Relative imports only + type-only references, so node --test can load
- * this file directly (same rule as Arc's platform/src/lib).
+ * this file directly.
  */
 import type { GEdge, GNode } from "./types.ts";
 
@@ -192,7 +192,7 @@ export function focusSet(
   return keep;
 }
 
-export function edgePath(a: Placed, b: Placed): string {
+export function edgePath(a: Pick<Placed, "x" | "y">, b: Pick<Placed, "x" | "y">): string {
   const x1 = a.x + BOX_W;
   const y1 = a.y + BOX_H / 2;
   const x2 = b.x;

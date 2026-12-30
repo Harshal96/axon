@@ -1,5 +1,5 @@
 /* Axon base — shared DOMAIN data model (mirrors /api/v1 response shapes).
-   App + components speak only this. Look-and-feel types live in ui.ts. */
+   App + components speak only this. */
 
 export type NodeKind = "Repo" | "Service" | "SourceFile" | "Symbol"
   | "ApiEndpoint" | "ApiSpec" | "ApiClient" | "ExternalApi";
@@ -207,10 +207,6 @@ export interface OnboardReport {
   evidence?: Record<string, string[]>;
   written?: boolean;
 }
-
-/** Model thinking effort (Arc base/types vocabulary, used by the
- *  copied ModelPicker). Axon's ask engines don't expose effort yet. */
-export type Effort = "low" | "medium" | "high" | "max";
 
 export interface SourceLocation { file: string; line: number; column: number }
 export interface FieldSelection extends SourceLocation { alias: string; conditional: boolean }

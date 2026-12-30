@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { groupByName, ownerChipLabel, definitionUrl, facetSummary, functionQueryParams } from "../base/functions.ts";
+import { groupByName, ownerChipLabel, definitionUrl, facetOptions, functionQueryParams } from "../base/functions.ts";
 import { parseRoute, routeUrl, repositoryRoute } from "../base/routing.ts";
 import { demoFunctions, demoFunctionDetail } from "../src/lib/demo-functions.ts";
 
@@ -26,7 +26,12 @@ test("owner labels preserve nested roots and include repo only when requested", 
   const owner = { key: "sample/shared/common/path", kind: "shared", id: "common/path", label: "shared · common/path" };
   assert.equal(ownerChipLabel(owner, false), "shared · common/path");
   assert.equal(ownerChipLabel(owner, true), "sample · shared · common/path");
-  assert.equal(facetSummary(["known", "missing"], [{ key: "known", label: "Alpha", count: 2 }]), "Alpha, missing");
+});
+
+test("a chosen facet stays a choice when no function has it any more", () => {
+  assert.deepEqual(facetOptions([{ key: "known", label: "Alpha", count: 2 }], ["known", "missing"]), [
+    { value: "known", label: "Alpha", count: 2 }, { value: "missing", label: "missing", count: 0 },
+  ]);
 });
 
 test("grouping preserves ranked group order and all definitions", () => {

@@ -1,73 +1,71 @@
-/* APIs — the API catalog: every indexed endpoint, filterable by
-   text, method, and service. Rows open the per-API graph. */
+import { useState } from "react";
 import { ArrowUpRight } from "lucide-react";
-import { useEffect, useMemo, useState } from "react";
-import { ApiTable, EmptyState, Page, PageHeader, PillTabs } from "@components";
+import {
+  ButtonLink, Chip, EmptyState, FilterBar, Page, PageBody, PageHeader, PillTabs, ResourceView, SearchInput,
+  Select, useResource,
+} from "@arc-ui/react";
+import { ApiTable, useNavigation } from "@components";
 import { apiOperation, serviceFilterGroups } from "@base/catalog";
-import type { GNode } from "@base/types";
+import type { GNode, Route } from "@base/types";
 import * as api from "@client";
 
-export function ApisPage({ repo, service, services, openApi, goService, goConsumed }: {
-  repo: string; service: string; services: GNode[]; goConsumed: () => void;
-  openApi: (id: string) => void; goService: (id: string, repo?: string) => void;
+const ALL = "All operations";
+
+/** Every indexed API of a repository or service, with filters for text, operation and service. */
+export function ApisPage({ repo = "", service = "", services, revision }: {
+  repo?: string; service?: string; services: GNode[]; revision: number;
 }) {
-  const [apis, setApis] = useState<GNode[]>([]);
-  const [q, setQ] = useState("");
-  const [method, setMethod] = useState("All operations");
-  useEffect(() => {
-    let live = true;
-    api.fetchApis(service, q, repo).then((a) => { if (live) setApis(a); })
-      .catch(() => undefined);
-    return () => { live = false; };
-  }, [service, q, repo]);
-  const methods = useMemo(() => ["All operations", ...[...new Set(
-    apis.map(apiOperation).filter(Boolean))].sort()],
-    [apis]);
-  const selected = methods.includes(method) ? method : "All operations";
-  const shown = selected === "All operations" ? apis : apis.filter((a) => apiOperation(a) === selected);
-  const counts = useMemo(() => serviceFilterGroups(services, apis), [services, apis]);
-  const deprecated = apis.filter((a) => a.props.deprecated === "true").length;
+  const { href, go } = useNavigation();
+  const [query, setQuery] = useState("");
+  const [operation, setOperation] = useState(ALL);
+  const apis = useResource(JSON.stringify([repo, service, query, revision]),
+    () => api.fetchApis(service, query, repo), { keepPrevious: true });
+
+  const all = apis.data ?? [];
+  const operations = [ALL, ...[...new Set(all.map(apiOperation).filter(Boolean))].sort()];
+  const selected = operations.includes(operation) ? operation : ALL;
+  const shown = selected === ALL ? all : all.filter((a) => apiOperation(a) === selected);
+  const deprecated = all.filter((a) => a.props.deprecated === "true").length;
+  const { pills, overflow } = serviceFilterGroups(services, all);
+  const label = (s: GNode) => repo ? s.service_id : `${s.repo_id}::${s.service_id}`;
+  const page = (s: GNode): Route => ({ kind: "service", id: s.service_id, repo: s.repo_id });
   return (
     <Page>
       <PageHeader title={service ? `APIs · ${service}` : "API catalog"}
-        sub={`${shown.length} of ${apis.length} endpoints`}
-        meta={deprecated > 0
-          ? <span className="chip tone-off">{deprecated} deprecated</span> : undefined}
+        sub={apis.data && `${shown.length} of ${all.length} endpoints`}
+        meta={deprecated > 0 && <Chip mono={false} tone="off">{deprecated} deprecated</Chip>}
         actions={<>
-          {service && <button className="btn" onClick={() => goService(service, repo)}>
-              Open {service}</button>}
-          <button className="btn" onClick={goConsumed}><ArrowUpRight size={14} aria-hidden /> APIs consumed</button>
+          {service && <ButtonLink href={href({ kind: "service", id: service, repo })}>Open {service}</ButtonLink>}
+          <ButtonLink href={href({ kind: "consumed", service })}>
+            <ArrowUpRight size={14} aria-hidden /> APIs consumed</ButtonLink>
         </>} />
-      <div className="filter-bar">
-        <PillTabs options={methods} value={selected}
-          onChange={setMethod} ariaLabel="API operation filter" />
-        <span className="spacer" />
-        <input className="field filter-q wide" placeholder="Filter by path, field, operation, or service…"
-          aria-label="Filter APIs" value={q}
-          onChange={(e) => setQ(e.target.value)} />
-      </div>
+      <FilterBar>
+        <SearchInput label="Filter APIs" placeholder="Path, field, operation, service" value={query} onChange={setQuery} />
+        <PillTabs label="API operation filter" options={operations} value={selected} onChange={setOperation} />
+      </FilterBar>
       {!service && services.length > 1 && (
-        <div className="filter-bar" style={{ paddingTop: 0 }}>
+        <FilterBar>
           <span className="dim t-sm">Service:</span>
-          {counts.pills.map(({service: s, apis: count}) => (
-            <button key={s.id} className="pill" onClick={() => goService(s.service_id, s.repo_id)}>
-              {repo ? s.service_id : `${s.repo_id}::${s.service_id}`} · {count}
-            </button>))}
-          {services.length > 20 && <select className="field" aria-label="More services" value="" onChange={e => {
-            const s = services.find(s => s.id === e.target.value);
-            if (s) goService(s.service_id, s.repo_id);
-          }}>
-            <option value="" disabled>More services…</option>
-            {counts.overflow.map(({service: s}) => <option key={s.id} value={s.id}>
-              {repo ? s.service_id : `${s.repo_id}::${s.service_id}`}</option>)}
-          </select>}
-        </div>)}
-      <div className="page-pad" style={{ paddingTop: 8 }}>
-        {shown.length === 0 ? (
-          <EmptyState title="No APIs found"
-            text="Index a repo first, or clear the filter." />
-        ) : <ApiTable apis={shown} openApi={openApi} showService={!service || !repo} showRepo={!repo} />}
-      </div>
+          {pills.map(({ service: s, apis: count }) => (
+            <ButtonLink key={s.id} variant="ghost" size="sm" href={href(page(s))}>{label(s)} · {count}</ButtonLink>
+          ))}
+          {overflow.length > 0 && (
+            <Select label="More services" hideLabel value="" onChange={(event) => {
+              const row = overflow.find(({ service: s }) => s.id === event.target.value);
+              if (row) go(page(row.service));
+            }}>
+              <option value="" disabled>More services…</option>
+              {overflow.map(({ service: s }) => <option key={s.id} value={s.id}>{label(s)}</option>)}
+            </Select>
+          )}
+        </FilterBar>
+      )}
+      <PageBody className="steady" aria-busy={apis.refreshing}>
+        <ResourceView resource={apis} errorTitle="Could not load the APIs">
+          {() => <ApiTable apis={shown} showService={!service || !repo} showRepo={!repo}
+            empty={<EmptyState title="No APIs found" text="Index a repo first, or clear the filter." />} />}
+        </ResourceView>
+      </PageBody>
     </Page>
   );
 }

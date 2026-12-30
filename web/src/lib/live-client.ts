@@ -31,17 +31,6 @@ async function req<T>(path: string, init?: RequestInit): Promise<T> {
   return (await resp.json()) as T;
 }
 
-/** True when /api/v1 answers. Drives the connection status chip only;
-    data fetches fail honestly when the API is down. */
-export async function probe(): Promise<boolean> {
-  try {
-    await req("/api/v1/services");
-    return true;
-  } catch {
-    return false;
-  }
-}
-
 export async function fetchServices(): Promise<GNode[]> {
   return req<GNode[]>("/api/v1/services");
 }

@@ -1,14 +1,15 @@
 import { useEffect, useMemo, useState } from "react";
 import { ArrowDown, ArrowUpRight, RefreshCw } from "lucide-react";
 import {
-  evidenceLabel, indexOrigin, plural, serviceOwner, type Route, type WorkspaceAsyncFlow,
-  type WorkspaceGraph, type WorkspaceNode,
-} from "@base";
+  Button, Chip, EmptyState, FilterBar, Page, PageBody, PageHeader, SearchInput, Segmented, plural,
+} from "@arc-ui/react";
+import { evidenceLabel, indexOrigin, serviceOwner } from "@base/utils";
+import type { Route, WorkspaceAsyncFlow, WorkspaceGraph, WorkspaceNode } from "@base/types";
 import { functionRoute } from "@base/routing";
 import {
   callExplanation, selectWorkspaceLink, workspaceMap, type WorkspaceMap, type WorkspaceRoute,
 } from "@base/workspace";
-import { Button, Chip, EmptyState, Page, PageHeader, Segmented, WorkspaceFlow } from "@components";
+import { WorkspaceFlow } from "@components";
 import * as api from "@client";
 
 type Go = (next: Route, replace?: boolean) => void;
@@ -42,22 +43,23 @@ export function WorkspacePage({ route, go, refresh }: {
     {error ? <EmptyState title="Could not load the workspace graph" text={error} />
       : !data || !map ? <div className="page-pad muted" role="status">Loading workspace…</div>
       : !data.nodes.length ? <EmptyState title="No repositories indexed" text="Index a repository to see its API connections."
-        action={<Button onClick={() => go({ kind: "services" })}>Open services</Button>} /> : <>
-      <div className="filter-bar">
-        {(flows > 0 || asyncMode) && <Segmented options={["api", "async"] as const}
-          labels={{ api: "API calls", async: `Async flows · ${flows}` }} value={route.flow || "api"}
-          ariaLabel="Connection type"
+        actions={<Button onClick={() => go({ kind: "services" })}>Open services</Button>} /> : <>
+      <FilterBar>
+        {(flows > 0 || asyncMode) && <Segmented label="Connection type"
+          options={[{ value: "api", label: "API calls" }, { value: "async", label: `Async flows · ${flows}` }]}
+          value={route.flow || "api"}
           onChange={flow => go({ ...reset, q: route.q, flow: flow === "async" ? flow : undefined })} />}
-        <Segmented options={["repo", "service"] as const} labels={{ repo: "Repositories", service: "Services" }}
-          value={route.group || "repo"} ariaLabel="Group connections by"
+        <Segmented label="Group connections by"
+          options={[{ value: "repo", label: "Repositories" }, { value: "service", label: "Services" }]}
+          value={route.group || "repo"}
           onChange={group => go({ ...reset, q: route.q, group: group === "service" ? group : undefined })} />
-        <input className="field filter-q wide" type="search" aria-label="Filter workspace graph"
+        <SearchInput label="Filter workspace graph"
           placeholder={asyncMode ? "Find a channel, symbol or plugin…" : "Find a repo, service, API, caller or plugin…"} value={route.q ?? ""}
-          onChange={e => go({ ...reset, q: e.target.value }, true)} />
+          onChange={q => go({ ...reset, q }, true)} />
         {(route.q || route.from || route.to) &&
           <Button size="sm" variant="ghost" onClick={() => go(reset)}>Clear filters</Button>}
-      </div>
-      <div className="page-pad workspace-body">
+      </FilterBar>
+      <PageBody className="workspace-body">
         {(gaps.length > 0 || data.limitations.length > 0) && <details className="workspace-limits">
           <summary>Static analysis limits {gaps.length > 0 && <span className="t-risk">
             · {gaps.length} {gaps.length === 1 ? "repository has" : "repositories have"} incomplete or unknown coverage
@@ -81,13 +83,13 @@ export function WorkspacePage({ route, go, refresh }: {
           </div>}
         {map.right.length === 0 ? <EmptyState title="Nothing matches this view"
           text={asyncMode ? "No indexed async flows match this filter." : "Try another repository, service or caller."}
-          action={<Button onClick={() => go({ kind: "workspace" })}>View all repositories</Button>} />
+          actions={<Button onClick={() => go({ kind: "workspace" })}>View all repositories</Button>} />
         : <div className="workspace-shell">
           <WorkspaceFlow map={map} route={route} select={(from, to) => go(selectWorkspaceLink(route, from, to))} />
           {asyncMode ? <AsyncEvidence key={JSON.stringify(route)} rows={map.flowEvidence} go={go} /> :
             <CallEvidence map={map} route={route} go={go} />}
         </div>}
-      </div>
+      </PageBody>
     </>}
   </Page>;
 }
@@ -99,12 +101,12 @@ function AsyncEvidence({ rows, go }: { rows: WorkspaceAsyncFlow[]; go: Go }) {
       <span>{title} · {serviceOwner(repo, service)}</span>
       <span className="mono">{file || id}{line > 0 && `:${line}`} <ArrowUpRight size={12} aria-hidden /></span>
     </button>;
-  return <aside className="inspector workspace-evidence" aria-label="Async flow evidence">
+  return <aside className="workspace-evidence" aria-label="Async flow evidence">
     <div className="row">
       <h2 className="t-h2">Async flow evidence</h2>
       <Chip aria-live="polite">{plural(rows.length, "flow")}</Chip>
     </div>
-    <div className="insp-body">
+    <div className="workspace-sites">
       {!rows.length && <p className="muted">No indexed flows in this direction.</p>}
       {rows.slice(0, limit).map((row, i) => <article key={i} className="workspace-site">
         <div className="row wrap"><Chip tone="info">{row.kind}</Chip><strong className="mono">{row.channel}</strong></div>
@@ -138,14 +140,14 @@ function CallEvidence({ map, route, go }: { map: WorkspaceMap; route: WorkspaceR
   const to = route.to && map.groups.get(route.to);
   const group = to || from;
   const { evidence } = map;
-  return <aside className="inspector workspace-evidence" aria-label="Call evidence">
+  return <aside className="workspace-evidence" aria-label="Call evidence">
     <div className="row">
       <h2 className="t-h2">Call evidence</h2>
       <Chip aria-live="polite">{plural(evidence.length, "edge")}</Chip>
     </div>
     <p className="muted t-xs">Select a group or arrow to filter. A call can select several fields.</p>
     {group && <>
-      <div className="insp-title">{from ? from.label : "Any caller"} → {to ? to.label : "Any destination"}</div>
+      <div className="t-sm">{from ? from.label : "Any caller"} → {to ? to.label : "Any destination"}</div>
       <div className="row wrap workspace-actions">
         {to && !from && to.kind !== "unresolved" &&
           <label className="row"><input type="checkbox" checked={!!route.upstream}
@@ -166,7 +168,7 @@ function SiteList({ evidence, upstream, go }: {
   evidence: WorkspaceMap["evidence"]; upstream?: boolean; go: Go;
 }) {
   const [limit, setLimit] = useState(20);
-  return <div className="insp-body">
+  return <div className="workspace-sites">
     {!evidence.length && <p className="muted">No matching call is visible. Dynamic calls and missing handlers can leave gaps.</p>}
     {evidence.slice(0, limit).map(({ sources, target, call, depth }, i) =>
       <article key={i} className="workspace-site">

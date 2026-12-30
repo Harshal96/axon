@@ -82,9 +82,11 @@ Plain `uv run pytest` runs the same infrastructure-free suite because
 
 ## Web rules
 
-- Follow `web/README.md`: tokens first, classes before inline styles, and
-  primitives before bespoke markup.
-- App and component code should import through `@base` and `@components`.
+- Follow `web/README.md`: take a part from `@arc-ui/react` before you write
+  one, use its tokens instead of fixed values, and prefer classes to inline
+  styles. Do not copy or restyle parts of the library.
+- App and component code should import its own modules through `@base` and
+  `@components`.
 - Keep pure `web/base/*.ts` and `web/src/lib/*.ts` modules on relative imports
   so Node's test runner can load them directly.
 - Preserve keyboard access, visible focus, and `prefers-reduced-motion`

@@ -1,8 +1,8 @@
 import { useEffect, useId, useRef, useState } from "react";
 import { ArrowRight } from "lucide-react";
-import { cx, plural, usePrefersReducedMotion } from "@base";
+import { cx, plural, usePrefersReducedMotion } from "@arc-ui/react";
 import type { Group, WorkspaceMap, WorkspaceRoute } from "@base/workspace";
-import { FlowArrow, FlowEdge, FlowToggle } from "./graph";
+import { ArrowMarker, FlowEdge, FlowToggle } from "./graph";
 
 export function WorkspaceFlow({ map, route, select }: {
   map: WorkspaceMap;
@@ -73,7 +73,7 @@ export function WorkspaceFlow({ map, route, select }: {
       <div className="workspace-grid" style={{ gridAutoRows: right.length * step }}>
         {column(left, "from")}
         <svg ref={wires} width="100%" height="100%" className="workspace-wires" aria-label={asyncMode ? "Async connections" : "Call connections"}>
-          <defs><FlowArrow /></defs>
+          <ArrowMarker id={`arrow-${uid}`} />
           {edges.map(({ from: a, to: b, count }, i) => {
             const y1 = positions.get(a)!, y2 = positions.get(b)!;
             const path = `M0 ${y1} C${width * .5} ${y1}, ${width * .5} ${y2}, ${width - 2} ${y2}`;
@@ -86,9 +86,8 @@ export function WorkspaceFlow({ map, route, select }: {
               onClick={choose} onKeyDown={e => {
                 if (e.key === "Enter" || e.key === " ") { e.preventDefault(); choose(); }
               }}>
-              <title>{title}</title>
               <path d={path} fill="none" stroke="transparent" strokeWidth={12} />
-              <FlowEdge id={`workspace-${uid}-${i}`} d={path}
+              <FlowEdge arrow={`arrow-${uid}`} label={title} id={`workspace-${uid}-${i}`} d={path}
                 tone={b.kind === "unresolved" ? "meta" : b.kind === "external" ? "code" : "call"}
                 animate={animate && active && i < 36} />
             </g>;

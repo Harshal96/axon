@@ -1,106 +1,104 @@
-/* Explore tools — Function → APIs, PR impact, Onboard repo.
-   Same behaviour as before the redesign, on Arc page scaffolding. */
-import { useState } from "react";
-import { Card, EmptyState, Page, PageHeader, Section } from "@components";
+import { useState, type FormEvent } from "react";
+import {
+  Banner, Button, Card, CodeBlock, DescriptionList, FieldRow, List, ListItem, Page, PageBody, PageHeader,
+  Section, StatusMessage, TextInput, Textarea, plural, useAction,
+} from "@arc-ui/react";
 import type { ImpactResult, OnboardReport } from "@base/types";
 import * as api from "@client";
 
+/** Which APIs and services a change in a local checkout affects. */
 export function ImpactPage() {
   const [repoPath, setRepoPath] = useState("");
   const [files, setFiles] = useState("");
-  const [result, setResult] = useState<ImpactResult | null>(null);
-  const [err, setErr] = useState("");
-  const run = async (): Promise<void> => {
-    setErr("");
-    try {
-      setResult(await api.impact(
-        repoPath, files.split("\n").map((s) => s.trim()).filter(Boolean)));
-    } catch (e) { setErr(String(e)); }
+  const [result, setResult] = useState<ImpactResult>();
+  const { run, busy, error } = useAction();
+  const compute = (event: FormEvent) => {
+    event.preventDefault();
+    void run(async () => setResult(await api.impact(
+      repoPath, files.split("\n").map((file) => file.trim()).filter(Boolean))));
   };
   return (
     <Page>
-      <PageHeader title="PR impact" sub="local checkout head → affected APIs and services" />
-      <div className="page-pad stack">
-        {__AXON_DEMO__ && (
-          <div className="banner tone-risk">
-            Demo build: impact needs the live API. In CI, the GitHub Action runs this for you.
-          </div>)}
+      <PageHeader title="PR impact" sub="local checkout head → affected APIs and services"
+        description={<>Local/head-only analysis. For indexed cross-repository callers,
+          use <code className="c one-line">axon pr-impact --server</code> or{" "}
+          <code className="c one-line">POST /api/v1/impact/graph</code>.</>} />
+      <PageBody width="reading" className="stack">
+        {__AXON_DEMO__ && <Banner tone="risk">
+          Demo build: impact needs the live API. In CI, the GitHub Action runs this for you.</Banner>}
         <Card>
-          <p className="muted t-sm">Local/head-only analysis. For indexed cross-repository callers, use axon pr-impact --server or POST /api/v1/impact/graph.</p>
-          <label className="lab" htmlFor="imp-repo">Repo path on the server</label>
-          <input id="imp-repo" className="field" value={repoPath}
-            onChange={(e) => setRepoPath(e.target.value)} placeholder="/path/to/repo" />
-          <label className="lab" htmlFor="imp-files">Changed files (one per line)</label>
-          <textarea id="imp-files" className="field" rows={5} value={files}
-            onChange={(e) => setFiles(e.target.value)}
-            placeholder={"services/payment/app.py"} />
-          <button className="btn primary" disabled={__AXON_DEMO__ || !repoPath}
-            onClick={() => void run()}>Compute affected APIs</button>
-          {err && <p className="f-error">{err}</p>}
+          <form onSubmit={compute}>
+            <TextInput label="Repo path on the server" placeholder="/path/to/repo"
+              value={repoPath} onChange={(event) => setRepoPath(event.target.value)} />
+            <Textarea label="Changed files (one per line)" placeholder="services/payment/app.py" rows={5}
+              value={files} onChange={(event) => setFiles(event.target.value)} />
+            <div className="row wrap">
+              <Button type="submit" variant="primary" busy={busy} disabled={__AXON_DEMO__ || !repoPath}>
+                Compute affected APIs</Button>
+              <StatusMessage error={error} />
+            </div>
+          </form>
         </Card>
         {result && (
-          <Section title={`${result.affected_apis.length} affected API(s)`}
+          <Section title={plural(result.affected_apis.length, "affected API")}
             sub={`in ${result.affected_services.join(", ") || "—"}`}>
-            <Card>
-              <div className="stack">
-                {result.affected_apis.map((a) => (
-                  <span key={a} className="mono t-sm">{a}</span>))}
-              </div>
-              {result.markdown && <pre className="codeblock" style={{ marginTop: 10 }}>{result.markdown}</pre>}
-            </Card>
+            <div className="stack">
+              {result.affected_apis.length > 0 && (
+                <List label="Affected APIs" framed>
+                  {result.affected_apis.map((name) => (
+                    <ListItem key={name} title={<span className="mono wrap-anywhere">{name}</span>} />))}
+                </List>
+              )}
+              {result.markdown && <CodeBlock label="Summary in Markdown" code={result.markdown} />}
+            </div>
           </Section>
         )}
-      </div>
+      </PageBody>
     </Page>
   );
 }
 
+/** Scans a checkout and drafts its axon.yaml. */
 export function OnboardPage() {
   const [repoPath, setRepoPath] = useState("");
-  const [report, setReport] = useState<OnboardReport | null>(null);
-  const [err, setErr] = useState("");
-  const run = async (): Promise<void> => {
-    setErr("");
-    try { setReport(await api.onboard(repoPath)); }
-    catch (e) { setErr(String(e)); }
+  const [report, setReport] = useState<OnboardReport>();
+  const { run, busy, error } = useAction();
+  const scan = (event: FormEvent) => {
+    event.preventDefault();
+    void run(async () => setReport(await api.onboard(repoPath)));
   };
+  const evidence = Object.entries(report?.evidence ?? {});
   return (
     <Page>
       <PageHeader title="Onboard repo" sub="draft an axon.yaml service map by scanning" />
-      <div className="page-pad stack">
-        <div className="banner tone-info">
+      <PageBody width="reading" className="stack">
+        <Banner tone="info">
           The scan only drafts axon.yaml. Review every ambiguity, then commit it by PR.
           Agents: use the axon-onboard skill for the full workflow.
-        </div>
+        </Banner>
         <Card>
-          <label className="lab" htmlFor="ob-repo">Repo path on the server</label>
-          <div className="row">
-            <input id="ob-repo" className="field grow" value={repoPath}
-              onChange={(e) => setRepoPath(e.target.value)} placeholder="/path/to/repo" />
-            <button className="btn primary" disabled={__AXON_DEMO__ || !repoPath}
-              onClick={() => void run()}>Scan</button>
-          </div>
-          {__AXON_DEMO__ && <p className="f-hint">Demo build: onboarding needs the live API.</p>}
-          {err && <p className="f-error">{err}</p>}
+          <form onSubmit={scan}>
+            <FieldRow>
+              <TextInput label="Repo path on the server" placeholder="/path/to/repo"
+                hint={__AXON_DEMO__ && "Demo build: onboarding needs the live API."}
+                value={repoPath} onChange={(event) => setRepoPath(event.target.value)} />
+              <Button type="submit" variant="primary" busy={busy} disabled={__AXON_DEMO__ || !repoPath}>Scan</Button>
+            </FieldRow>
+            <StatusMessage error={error} />
+          </form>
         </Card>
-        {report && (
-          <>
-            {report.ambiguities.map((a) => (
-              <div key={a} className="banner tone-risk">{a}</div>))}
-            {report.evidence && Object.keys(report.evidence).length > 0 && (
-              <Section title="Why these services" sub="evidence behind each drafted root">
-                <div className="stack">
-                  {Object.entries(report.evidence).map(([sid, why]) => (
-                    <p key={sid} className="f-hint"><strong>{sid}</strong>: {why.join("; ")}</p>))}
-                </div>
-              </Section>
-            )}
-            <Section title="Draft axon.yaml" sub="review, then commit by PR">
-              <pre className="codeblock">{report.draft_yaml}</pre>
+        {report && <>
+          {report.ambiguities.map((text) => <Banner key={text} tone="risk">{text}</Banner>)}
+          {evidence.length > 0 && (
+            <Section title="Why these services" sub="evidence behind each drafted root">
+              <DescriptionList items={evidence.map(([service, why]) => ({ label: service, value: why.join("; ") }))} />
             </Section>
-          </>
-        )}
-      </div>
+          )}
+          <Section title="Draft axon.yaml" sub="review, then commit by PR">
+            <CodeBlock label="axon.yaml" code={report.draft_yaml} />
+          </Section>
+        </>}
+      </PageBody>
     </Page>
   );
 }

@@ -15,8 +15,11 @@ export function ownerChipLabel(owner: FunctionOwner, multiRepo: boolean): string
   const repo = owner.key.endsWith(suffix) ? owner.key.slice(0, -suffix.length) : owner.key.split("/")[0];
   return `${multiRepo ? `${repo} · ` : ""}${owner.kind} · ${owner.id || "unknown"}`;
 }
-export function facetSummary(selected: string[], facets: Facet[]): string {
-  return selected.map(key => facets.find(f => f.key === key)?.label || key).join(", ");
+/** Choices of a filter. A chosen value stays in the list when no function has it any more. */
+export function facetOptions(facets: Facet[], selected: string[]) {
+  const missing = selected.filter(key => !facets.some(f => f.key === key));
+  return [...facets.map(({ key, label, count }) => ({ value: key, label, count })),
+    ...missing.map(key => ({ value: key, label: key, count: 0 }))];
 }
 export function functionQueryParams(query: import("./types.ts").FunctionQuery): URLSearchParams {
   const p = new URLSearchParams();

@@ -1,116 +1,112 @@
-import { useEffect, useRef, useState } from "react";
-import { EmptyState, FunctionInspector, FunctionTable, MultiSelect, Page, PageHeader, Segmented } from "@components";
-import { facetSummary } from "@base/functions";
-import type { Facet, FunctionDetail, FunctionsPage as FunctionResults, Route } from "@base/types";
+import { useEffect, useState } from "react";
+import {
+  Banner, Button, Checkbox, EmptyState, FieldGroup, FilterBar, MultiSelect, Page, PageBody, PageHeader,
+  Pager, ResourceView, SearchInput, Segmented, Skeleton, WithInspector, useDebouncedValue, useResource,
+} from "@arc-ui/react";
+import { FunctionInspector, FunctionTable, useNavigation } from "@components";
+import { facetOptions } from "@base/functions";
+import type { Facet, FunctionQuery, Route } from "@base/types";
 import * as api from "@client";
 
 type FunctionRoute = Extract<Route, { kind: "function" }>;
-const empty: FunctionResults = { items: [], total: 0, facets: { used_in: [], defined_in: [], kind: [] } };
 
-export function FunctionsPage({ route, multiRepo, go, openApi }: {
-  route: FunctionRoute; multiRepo: boolean; go: (route: Route) => void; openApi: (id: string) => void;
+const PAGE_SIZE = 50;
+
+/** Every indexed function with the APIs that reach it. All filters are part of the address. */
+export function FunctionsPage({ route, multiRepo, revision }: {
+  route: FunctionRoute; multiRepo: boolean; revision: number;
 }) {
-  const [q, setQ] = useState(route.q || "");
-  const [results, setResults] = useState(empty);
-  const [detail, setDetail] = useState<FunctionDetail | null>(null);
-  const [loading, setLoading] = useState(true);
-  const [detailLoading, setDetailLoading] = useState(false);
-  const [error, setError] = useState("");
-  const [detailError, setDetailError] = useState("");
-  const goRef = useRef(go); goRef.current = go;
-  const routeRef = useRef(route); routeRef.current = route;
-  const used = route.used ?? [], defined = route.defined ?? [], kinds = route.kindFilter ?? [];
-  const offset = route.offset || 0;
-  const hideHandlers = route.hideHandlers !== false;
+  const { go } = useNavigation();
+  const { q = "", used = [], defined = [], kindFilter = [], hideHandlers = true, unreached = false,
+    group = false, sort = "usage", fn } = route;
   const update = (patch: Partial<FunctionRoute>) => go({ ...route, offset: 0, ...patch });
-  useEffect(() => { setQ(route.q || ""); }, [route.q]);
-  useEffect(() => {
-    if (q === (routeRef.current.q || "")) return;
-    const timer = window.setTimeout(() => goRef.current({ ...routeRef.current, q: q || undefined, offset: 0 }), 250);
-    return () => window.clearTimeout(timer);
-  }, [q]);
-  const queryKey = JSON.stringify({ q: (route.q || "").trim().length >= 2 ? route.q?.trim() : "",
-    repo: route.repo, used_in: used, defined_in: defined, kind: kinds,
-    hide_handlers: hideHandlers, unreached: !!route.unreached, sort: route.sort || "usage", limit: 50, offset });
-  useEffect(() => {
-    let live = true;
-    setLoading(true); setError("");
-    api.fetchFunctions(JSON.parse(queryKey)).then(data => {
-      if (live) {
-        setResults(data); setLoading(false);
-        const currentOffset = routeRef.current.offset || 0;
-        if (currentOffset && currentOffset >= data.total)
-          goRef.current({ ...routeRef.current, offset: Math.max(0, Math.ceil(data.total / 50) * 50 - 50) });
-      }
-    }).catch(e => { if (live) { setError(String(e)); setLoading(false); } });
-    return () => { live = false; };
-  }, [queryKey]);
-  useEffect(() => {
-    let live = true;
-    setDetail(null); setDetailError("");
-    if (!route.fn) { setDetailLoading(false); return; }
-    setDetailLoading(true);
-    api.fetchFunctionDetail(route.fn).then(data => {
-      if (live) { setDetail(data); setDetailLoading(false); }
-    }).catch(e => { if (live) { setDetailError(String(e)); setDetailLoading(false); } });
-    return () => { live = false; };
-  }, [route.fn]);
-  const active = used.length + defined.length + kinds.length;
-  const closeInspector = () => {
-    const selected = route.fn;
-    go({ ...route, fn: undefined });
-    window.requestAnimationFrame(() => {
-      const row = [...document.querySelectorAll<HTMLElement>(".fn-table .trow")]
-        .find(el => el.dataset.symbol === selected);
-      row?.focus();
-    });
+
+  const [text, setText] = useState(q);
+  const settled = useDebouncedValue(text);
+  useEffect(() => setText(q), [q]);
+  useEffect(() => { if (settled !== q) update({ q: settled || undefined }); }, [settled]);
+
+  const page = Math.floor((route.offset ?? 0) / PAGE_SIZE) + 1;
+  const searching = q.trim().length >= 2;
+  const query: FunctionQuery = {
+    q: searching ? q.trim() : "", repo: route.repo, used_in: used, defined_in: defined, kind: kindFilter,
+    hide_handlers: hideHandlers, unreached, sort, limit: PAGE_SIZE, offset: (page - 1) * PAGE_SIZE,
   };
-  const facetOptions = (options: Facet[], selected: string[]) => [
-    ...options, ...selected.filter(key => !options.some(o => o.key === key)).map(key => ({ key, label: key, count: 0 })),
-  ];
-  const chips = (label: string, values: string[], facets: Facet[], key: "used" | "defined" | "kindFilter") =>
-    values.map(value => <button key={`${key}-${value}`} className="chip cite" title={`Remove ${label}: ${value}`}
-      onClick={() => update({ [key]: values.filter(v => v !== value) })}>
-      {label}: {facetSummary([value], facets)} <span aria-hidden>×</span></button>);
-  return <Page>
-    <PageHeader title="Functions → APIs" sub={`${loading ? "Loading" : `${results.items.length} of ${results.total}`} · usage = static reach from indexed API handlers`} />
-    <div className="filter-bar fn-filters">
-      <input className="field filter-q wide" aria-label="Search functions" placeholder="Search function or method…"
-        value={q} onChange={e => setQ(e.target.value)} />
-      <MultiSelect label="Used in" options={facetOptions(results.facets.used_in, used)} value={used} onChange={value => update({ used: value })} />
-      <MultiSelect label="Defined in" options={facetOptions(results.facets.defined_in, defined)} value={defined} onChange={value => update({ defined: value })} />
-      <MultiSelect label="Kind" options={facetOptions(results.facets.kind, kinds)} value={kinds} onChange={value => update({ kindFilter: value })} />
-      <Segmented options={["usage", "apis", "callers", "name"] as const} value={route.sort || "usage"}
-        labels={{ usage: "Most used", apis: "APIs", callers: "Callers", name: "Name" }} ariaLabel="Sort functions"
-        onChange={sort => update({ sort })} />
-    </div>
-    <div className="filter-bar fn-options">
-      <label className="fn-toggle"><input type="checkbox" checked={hideHandlers} onChange={e => update({ hideHandlers: e.target.checked })} />Hide API handlers</label>
-      <label className="fn-toggle"><input type="checkbox" checked={!!route.group} onChange={e => update({ group: e.target.checked })} />Group by name</label>
-      <label className="fn-toggle"><input type="checkbox" checked={!!route.unreached} onChange={e => update({ unreached: e.target.checked })} />Not reached by any API</label>
-      {active > 0 && <><span className="fn-filter-divider" />{chips("Used in", used, results.facets.used_in, "used")}
-        {chips("Defined in", defined, results.facets.defined_in, "defined")}{chips("Kind", kinds, results.facets.kind, "kindFilter")}
-        <button className="btn ghost sm" onClick={() => update({ used: [], defined: [], kindFilter: [] })}>Clear filters</button></>}
-    </div>
-    <div className="page-pad fn-content">
-      {route.unreached && <div className="banner tone-info">Not reached by any indexed API. Static analysis may miss workers, CLIs, jobs, reflection and framework hooks. This is not evidence that code is unused.</div>}
-      {error && <div className="banner tone-risk" role="alert">Could not load functions: {error}</div>}
-      <div className="flow-shell fn-shell"><div className="flow-main" aria-busy={loading}>
-        {loading ? <div className="fn-skeleton" role="status" aria-label="Loading functions">{Array.from({ length: 8 }, (_, i) => <div key={i} className="fn-skeleton-row" />)}</div>
-          : !error && results.items.length ? <FunctionTable rows={results.items} selected={route.fn} grouped={!!route.group}
-            unreached={!!route.unreached} multiRepo={multiRepo} onSelect={fn => go({ ...route, fn })} />
-          : !error && <EmptyState title={q.trim().length >= 2 ? "No matching function" : active || route.unreached ? "No functions match these filters" : "No functions to show"}
-            text={q.trim().length >= 2 ? "Try a different function or qualified name, or clear the filters." : active || route.unreached ? "Clear or adjust the filters to see indexed functions." : "Index a repository first, or turn off Hide API handlers to include its handlers."} />}
-        {!loading && results.total > 50 && <nav className="row fn-pagination" aria-label="Function pages">
-          <button className="btn sm" disabled={offset === 0} onClick={() => go({ ...route, offset: Math.max(0, offset - 50) })}>Previous</button>
-          <span className="dim t-sm">{offset + 1}–{Math.min(offset + 50, results.total)} of {results.total}</span>
-          <button className="btn sm" disabled={offset + 50 >= results.total} onClick={() => go({ ...route, offset: offset + 50 })}>Next</button></nav>}
-      </div>
-        {detailLoading && <aside className="inspector"><p role="status">Loading function evidence…</p><button className="btn sm" onClick={closeInspector}>Close inspector</button></aside>}
-        {detailError && <aside className="inspector" role="alert"><p>{detailError}</p><button className="btn" onClick={closeInspector}>Close inspector</button></aside>}
-        {detail && <FunctionInspector key={detail.symbol.id} detail={detail} multiRepo={multiRepo} used={used} repo={route.repo}
-          onClose={closeInspector} openApi={openApi} go={go} />}
-      </div>
-    </div>
-  </Page>;
+  const functions = useResource(JSON.stringify([query, revision]), () => api.fetchFunctions(query),
+    { keepPrevious: true });
+  const detail = useResource(fn ? JSON.stringify([fn, revision]) : null, () => api.fetchFunctionDetail(fn!));
+
+  const pages = Math.max(1, Math.ceil((functions.data?.total ?? 0) / PAGE_SIZE));
+  const showPage = (next: number, replace?: boolean) => go({ ...route, offset: (next - 1) * PAGE_SIZE }, replace);
+  // The index can have shrunk since the address was made.
+  const beyond = functions.data !== undefined && !functions.refreshing && page > pages;
+  useEffect(() => { if (beyond) showPage(pages, true); }, [beyond]);
+
+  const chosen = used.length + defined.length + kindFilter.length > 0;
+  const filter = (label: string, key: "used" | "defined" | "kindFilter", value: string[], facets: Facet[] = []) => (
+    <MultiSelect label={label} searchLabel={`Search ${label}`} chips value={value}
+      options={facetOptions(facets, value)} onChange={(next) => update({ [key]: next })} />
+  );
+  const { used_in, defined_in, kind } = functions.data?.facets ?? {};
+  return (
+    <Page>
+      <PageHeader title="Functions → APIs"
+        sub={[
+          functions.data ? `${functions.data.items.length} of ${functions.data.total}` : functions.loading && "Loading",
+          "usage = static reach from indexed API handlers",
+        ].filter(Boolean).join(" · ")} />
+      <FilterBar>
+        <SearchInput label="Search functions" placeholder="Function or method" value={text} onChange={setText} />
+        {filter("Used in", "used", used, used_in)}
+        {filter("Defined in", "defined", defined, defined_in)}
+        {filter("Kind", "kindFilter", kindFilter, kind)}
+        {chosen && <Button variant="ghost" size="sm"
+          onClick={() => update({ used: [], defined: [], kindFilter: [] })}>Clear filters</Button>}
+        <Segmented label="Sort functions" value={sort} onChange={(next) => update({ sort: next })}
+          options={[
+            { value: "usage", label: "Most used" },
+            { value: "apis", label: "APIs" },
+            { value: "callers", label: "Callers" },
+            { value: "name", label: "Name" },
+          ]} />
+      </FilterBar>
+      <FilterBar>
+        <FieldGroup label="What the list shows" hideLabel inline>
+          <Checkbox label="Hide API handlers" checked={hideHandlers}
+            onChange={(event) => update({ hideHandlers: event.target.checked })} />
+          <Checkbox label="Group by name" checked={group}
+            onChange={(event) => update({ group: event.target.checked })} />
+          <Checkbox label="Not reached by any API" checked={unreached}
+            onChange={(event) => update({ unreached: event.target.checked })} />
+        </FieldGroup>
+      </FilterBar>
+      <PageBody className="stack">
+        {unreached && <Banner tone="info">
+          Not reached by any indexed API. Static analysis may miss workers, CLIs, jobs, reflection and
+          framework hooks. This is not evidence that code is unused.</Banner>}
+        <WithInspector inspector={fn && !functions.loading && (
+          <FunctionInspector key={fn} detail={detail} multiRepo={multiRepo} used={used} repo={route.repo}
+            onClose={() => go({ ...route, fn: undefined })} />)}>
+          <div className="steady" aria-busy={functions.refreshing}>
+            <ResourceView resource={functions} errorTitle="Could not load functions"
+              loading={<Skeleton label="Loading functions" lines={8} height={40} />}>
+              {({ items, total }) => items.length === 0 ? (
+                <EmptyState
+                  title={searching ? "No matching function"
+                    : chosen || unreached ? "No functions match these filters" : "No functions to show"}
+                  text={searching ? "Try a different function or qualified name, or clear the filters."
+                    : chosen || unreached ? "Clear or adjust the filters to see indexed functions."
+                      : "Index a repository first, or turn off Hide API handlers to include its handlers."} />
+              ) : <>
+                <FunctionTable rows={items} selected={fn} grouped={group} unreached={unreached}
+                  multiRepo={multiRepo} onSelect={(id) => go({ ...route, fn: id })} />
+                {total > PAGE_SIZE && <Pager className="flush" noun="functions" page={page} pageSize={PAGE_SIZE}
+                  total={total} onPage={(next) => showPage(next)} />}
+              </>}
+            </ResourceView>
+          </div>
+        </WithInspector>
+      </PageBody>
+    </Page>
+  );
 }

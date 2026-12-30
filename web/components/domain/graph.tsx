@@ -1,361 +1,313 @@
-/* Domain graph — the per-API ego graph.
+/* The flow around one API: cards on a canvas that pans and zooms, with connectors between them.
  *
- * Call direction is shown three ways, so it reads even with motion off:
- * an arrowhead, a marching dash, and packets travelling the path.
- * Packets use SVG animateMotion; when the user prefers reduced motion
- * (or pauses), only the arrowheads remain. Edge kinds that are not
- * calls (EXPOSES) never get packets.
+ * Call direction is shown three ways, so it reads even with motion off: an arrowhead, a marching
+ * dash, and packets travelling the path. Packets use SVG animateMotion; when the user prefers
+ * reduced motion (or pauses), only the arrowheads remain. Edge kinds that are not calls (EXPOSES)
+ * never get packets.
+ *
+ * Clicking a card keeps its whole flow path lit, dims the rest and opens the NodeInspector.
+ * Double-clicking the card of an API opens its page, as does the button on it.
  */
-import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
-import { ArrowUpRight, Maximize, Minus, Pause, Play, Plus } from "lucide-react";
-import { usePrefersReducedMotion } from "@base/hooks";
-import type { ApiGraph, GNode, Route } from "@base/types";
 import {
-  BOX_H, BOX_W, egoEdges, elbowPath, elbowPathVertical, flowPair,
-  focusSet, layoutGraph, visibleGraphNodes, truncateEnd, truncateMiddle,
-} from "@base/layout";
-import { NodeInspector } from "./inspector";
+  useCallback, useEffect, useId, useMemo, useRef, useState, type ButtonHTMLAttributes, type PointerEvent,
+  type ReactNode,
+} from "react";
+import { ArrowUpRight, Maximize, Minus, Pause, Play, Plus } from "lucide-react";
+import {
+  Button, Chip, Dot, IconButton, WithInspector, cx, usePrefersReducedMotion, type Tone,
+} from "@arc-ui/react";
 import { nodeLabel } from "@base/catalog";
+import {
+  BOX_H, BOX_W, egoEdges, elbowPath, elbowPathVertical, flowPair, focusSet, layoutGraph, visibleGraphNodes,
+} from "@base/layout";
 import { evidenceLabel } from "@base/utils";
+import type { ApiGraph, GNode } from "@base/types";
+import { useNavigation } from "../nav/navigation";
+import { NodeInspector } from "./inspector";
 
-type FlowTone = "call" | "code" | "meta";
-
-export function FlowEdge({ id, d, tone, animate, packets = 1, label, inferred = false }: {
-  id: string; d: string; tone: FlowTone; animate: boolean;
-  packets?: number; label?: string; inferred?: boolean;
-}) {
-  const moving = animate && tone !== "meta";
-  const n = Math.min(3, Math.max(1, packets));
-  return (
-    <g className={`flowedge tone-${tone}${inferred ? " framework-flow" : ""}`}>
-      {label && <title>{label}</title>}
-      <path id={id} d={d} className="gedge-base" fill="none" markerEnd="url(#flow-arrow)" />
-      {moving && <path d={d} className="gedge-dash" fill="none" aria-hidden />}
-      {moving && Array.from({ length: n }, (_, i) => (
-        <circle key={i} r={tone === "call" ? 3 : 2.2} className="gpacket" aria-hidden>
-          <animateMotion dur="2.8s" begin={`${(-i * 2.8) / n}s`} repeatCount="indefinite">
-            <mpath href={`#${id}`} />
-          </animateMotion>
-        </circle>
-      ))}
-    </g>
-  );
-}
-
-export function FlowArrow() {
-  return <marker id="flow-arrow" viewBox="0 0 10 10" refX="9" refY="5"
-        markerWidth="7" markerHeight="7" orient="auto-start-reverse">
-        <path d="M 0 1 L 10 5 L 0 9 z" style={{ fill: "var(--tx-3)" }} />
-      </marker>;
-}
-
-/* Shared defs: the flow arrowhead, plus one node clip. The clip is in
-   the referencing node's local space (each node <g> is translated to
-   its box), so a single 0,0 rect clips every node's text to its box —
-   labels are fitted first, this is the hard guard against painting
-   outside the box with an unexpected font fallback. */
-function GraphDefs({ clipId, w, h, rx }: {
-  clipId: string; w: number; h: number; rx: number;
-}) {
+/** Arrowhead for the connectors of one graph. The id has to be unique in the page. */
+export function ArrowMarker({ id }: { id: string }) {
   return (
     <defs>
-      <FlowArrow />
-      <clipPath id={clipId}>
-        <rect x={1} y={1} width={w - 2} height={h - 2} rx={rx} />
-      </clipPath>
+      <marker id={id} viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7"
+        orient="auto-start-reverse">
+        <path d="M 0 1 L 10 5 L 0 9 z" className="flow-arrow" />
+      </marker>
     </defs>
   );
 }
 
+type FlowTone = "call" | "code" | "meta";
+
 export function FlowToggle({ animate, setAnimate, reduced }: {
-  animate: boolean; setAnimate: (v: boolean) => void; reduced: boolean;
+  animate: boolean; setAnimate: (value: boolean) => void; reduced: boolean;
 }) {
   return (
-    <button type="button" className="btn sm ghost"
-      aria-pressed={animate} disabled={reduced}
-      title={reduced ? "Flow animation off (reduced motion)" : animate ? "Pause call flow" : "Play call flow"}
-      onClick={() => setAnimate(!animate)}>
+    <Button variant="ghost" size="sm" aria-pressed={animate} disabled={reduced} onClick={() => setAnimate(!animate)}
+      title={reduced ? "Flow animation off (reduced motion)" : animate ? "Pause call flow" : "Play call flow"}>
       {animate ? <Pause size={13} aria-hidden /> : <Play size={13} aria-hidden />}
       {reduced ? "Flow off" : animate ? "Pause flow" : "Play flow"}
-    </button>
+    </Button>
   );
 }
 
-/* ── Per-API flow canvas (Flo decision-tree style) ─────────────────────
- * HTML card nodes on a pan/zoom canvas, orthogonal elbow connectors
- * with animated call flow, floating column
- * pills, and focus dimming: clicking a card keeps its whole flow
- * path lit, ghosts the rest, and opens the NodeInspector sidebar.
- * Double-clicking an API card recentres the flow on it, as does the
- * open button on non-centre API cards. */
+/** Connector from one card to another. Dashed when it is not a call that stands in the code. */
+export function FlowEdge({ id, arrow, d, tone, animate = false, label, dashed }: {
+  id: string; arrow: string; d: string; tone: FlowTone; animate?: boolean; label: string; dashed?: boolean;
+}) {
+  const moving = animate && tone !== "meta";
+  return (
+    <g className={cx("flow-edge", tone, dashed && "dashed")}>
+      <title>{label}</title>
+      <path id={id} d={d} className="flow-base" markerEnd={`url(#${arrow})`} />
+      {moving && <>
+        <path d={d} className="flow-dash" aria-hidden />
+        <circle r={tone === "call" ? 3 : 2.2} className="flow-packet" aria-hidden>
+          <animateMotion dur="2.8s" repeatCount="indefinite"><mpath href={`#${id}`} /></animateMotion>
+        </circle>
+      </>}
+    </g>
+  );
+}
 
-function egoTone(kind: string): FlowTone {
-  if (kind === "CALLS_API") return "call";
-  if (kind === "EXPOSES") return "meta";
-  return "code";
+/** Card of a node, placed on the canvas. The children stand on the card, beside its button. */
+export function FlowCard({ x, y, tone, name, sub, chip, center, selected, faded, children, ...button }: {
+  x: number; y: number; tone: Tone; name: string; sub: string; chip?: ReactNode;
+  center?: boolean; selected: boolean; faded: boolean; children?: ReactNode;
+} & ButtonHTMLAttributes<HTMLButtonElement>) {
+  return (
+    <div className="flow-place" style={{ left: x, top: y, width: BOX_W, height: BOX_H }}>
+      <button type="button" aria-pressed={selected} {...button}
+        className={cx("flow-card", center && "center", selected && "selected", faded && "faded")}>
+        <span className="row">
+          <Dot tone={tone} size={8} />
+          <span className="grow truncate mono">{name}</span>
+          {chip}
+        </span>
+        {sub && <span className="flow-sub truncate">{sub}</span>}
+      </button>
+      {children}
+    </div>
+  );
+}
+
+function edgeTone(kind: string): FlowTone {
+  return kind === "CALLS_API" ? "call" : kind === "EXPOSES" ? "meta" : "code";
+}
+
+const TONES: Partial<Record<GNode["kind"], Tone>> = { ApiEndpoint: "accent", ExternalApi: "risk", Service: "ok" };
+
+function nodeSub(node: GNode): string {
+  const owner = [node.repo_id, node.service_id].filter(Boolean).join("::");
+  if (node.kind === "ApiEndpoint") return [owner, node.props.operation_id].filter(Boolean).join(" · ");
+  if (node.kind === "ExternalApi") return node.props.provider || node.props.host || "external";
+  if (node.kind === "Service") return node.props.framework || node.props.language || node.repo_id;
+  return [owner, node.file && `${node.file.split("/").pop()}:${node.line_start}`].filter(Boolean).join(" · ");
 }
 
 const HEAD_H = 34; // room for the floating column pills
-const VP_H = 470;
+const COLUMNS = ["Callers", "This API", "Handler code", "Calls"];
+const MAX_HELPERS = 40;
+const MAX_ANIMATED = 36;
 
-function kindDot(kind: GNode["kind"]): string {
-  if (kind === "ApiEndpoint") return "call";
-  if (kind === "ExternalApi") return "ext";
-  if (kind === "Service") return "svc";
-  return "code";
-}
+const helpersByDefault = (graph: ApiGraph) =>
+  !!graph.page || graph.nodes.filter((n) => n.kind === "Symbol").length <= MAX_HELPERS;
+const isCall = (kind: string) => kind === "CALLS_API" || kind === "HANDLES";
 
-function nodeSub(node: GNode): string {
-  if (node.kind === "ApiEndpoint")
-    return `${node.repo_id ? `${node.repo_id}::` : ""}${node.service_id}${node.props.operation_id ? ` · ${node.props.operation_id}` : ""}`;
-  if (node.kind === "ExternalApi") return node.props.host || "external";
-  if (node.kind === "Service")
-    return node.props.framework || node.props.language || node.repo_id;
-  return `${node.repo_id ? `${node.repo_id}::` : ""}${node.service_id}${node.file ? ` · ${node.file.split("/").pop()}:${node.line_start}` : ""}`;
-}
-
-export function EgoGraph({ graph, openApi, go, embedded = false, height: vpHeight = VP_H }: {
-  graph: ApiGraph; openApi: (id: string) => void; go: (r: Route) => void;
-  embedded?: boolean; height?: number;
-}) {
+export function EgoGraph({ graph, height: viewHeight = 470 }: { graph: ApiGraph; height?: number }) {
+  const { go } = useNavigation();
   const reduced = usePrefersReducedMotion();
   const [playing, setPlaying] = useState(true);
   const [dragging, setDragging] = useState(false);
   const animate = playing && !reduced && !dragging && graph.nodes.length <= 250 && graph.edges.length <= 80;
-  const helpersByDefault = !!graph.page || graph.nodes.filter(n => n.kind === "Symbol").length <= 40;
-  const [showHelpers, setShowHelpers] = useState(helpersByDefault);
+  const [showHelpers, setShowHelpers] = useState(() => helpersByDefault(graph));
   const uid = useId().replace(/[^a-zA-Z0-9]/g, "");
   const centerId = graph.endpoint?.id ?? "";
   const [selectedId, setSelectedId] = useState<string | null>(null);
+  const selected = graph.nodes.find((n) => n.id === selectedId);
 
-  const visibleNodes = useMemo(() => {
-    if (showHelpers) return graph.nodes;
-    return visibleGraphNodes(graph.nodes, graph.edges, centerId);
+  const { placed, width, height, pos, flowPairs, animated, heads } = useMemo(() => {
+    const nodes = showHelpers ? graph.nodes : visibleGraphNodes(graph.nodes, graph.edges, centerId);
+    const edges = egoEdges(graph.edges, centerId);
+    const layout = layoutGraph(nodes, edges, centerId);
+    const pos = new Map(layout.placed.map((p) => [p.node.id, p]));
+    const flowPairs = edges.flatMap((e) => {
+      const pair = flowPair(e, pos);
+      return pair ? [{ e, pair }] : [];
+    });
+    return {
+      ...layout, pos, flowPairs,
+      animated: new Set([...flowPairs].sort((a, b) => Number(isCall(b.e.kind)) - Number(isCall(a.e.kind)))
+        .slice(0, MAX_ANIMATED).map((p) => p.e)),
+      heads: COLUMNS.flatMap((label, col) => {
+        const first = layout.placed.find((p) => p.col === col);
+        return first ? [{ label, x: first.x }] : [];
+      }),
+    };
   }, [graph, centerId, showHelpers]);
-  const edges = useMemo(
-    () => egoEdges(graph.edges, centerId), [graph, centerId]);
-  const { placed, width, height } = useMemo(
-    () => layoutGraph(visibleNodes, edges, centerId),
-    [visibleNodes, edges, centerId]);
-  const pos = useMemo(() => new Map(placed.map((p) => [p.node.id, p])), [placed]);
-  const flowPairs = useMemo(() => edges.flatMap((e) => {
-    const pair = flowPair(e, pos);
-    return pair ? [{ e, pair }] : [];
-  }), [edges, pos]);
-  const animatedEdges = useMemo(() => new Set([...flowPairs].sort((a, b) =>
-    Number(["CALLS_API", "HANDLES"].includes(b.e.kind)) - Number(["CALLS_API", "HANDLES"].includes(a.e.kind))).slice(0, 36).map(p => p.e)), [flowPairs]);
   const focus = useMemo(() => selectedId
-    ? focusSet(selectedId, flowPairs.map(({ pair }) => ({
-        from_id: pair.from.node.id, to_id: pair.to.node.id })))
+    ? focusSet(selectedId, flowPairs.map(({ pair }) => ({ from_id: pair.from.node.id, to_id: pair.to.node.id })))
     : null, [selectedId, flowPairs]);
-  const selected = selectedId
-    ? graph.nodes.find((n) => n.id === selectedId) ?? null : null;
-  const colHeads = useMemo(() => ["Callers", "This API", "Handler code", "Calls"]
-    .map((h, i) => ({ h, i }))
-    .filter(({ i }) => placed.some((p) => p.col === i)), [placed]);
 
-  /* Selection never survives a recentre. */
+  // A selection never survives another graph.
   useEffect(() => {
     setSelectedId(null);
-    setShowHelpers(helpersByDefault);
-  }, [centerId, graph, helpersByDefault]);
-  useEffect(() => {
-    if (!selectedId) return;
-    const h = (e: KeyboardEvent) => { if (e.key === "Escape") setSelectedId(null); };
-    addEventListener("keydown", h);
-    return () => removeEventListener("keydown", h);
-  }, [selectedId]);
+    setShowHelpers(helpersByDefault(graph));
+  }, [centerId, graph]);
 
-  /* ── pan / zoom ─────────────────────────────────────────────────── */
-  const worldW = width;
-  const worldH = height + HEAD_H;
-  const vpRef = useRef<HTMLDivElement>(null);
+  /* Pan and zoom */
+  const worldHeight = height + HEAD_H;
+  const viewport = useRef<HTMLDivElement>(null);
   const [view, setView] = useState({ x: 0, y: 0, k: 1 });
   const viewRef = useRef(view);
-
   const interacted = useRef(false);
   const dragMoved = useRef(false);
   const drag = useRef<{ px: number; py: number; vx: number; vy: number } | null>(null);
-
   const frame = useRef<number | null>(null);
+
   const scheduleView = useCallback((next: typeof view) => {
     viewRef.current = next;
-    if (frame.current === null) frame.current = requestAnimationFrame(() => { frame.current = null; setView(viewRef.current); });
+    frame.current ??= requestAnimationFrame(() => { frame.current = null; setView(viewRef.current); });
   }, []);
-  useEffect(() => () => { if (frame.current !== null) cancelAnimationFrame(frame.current); frame.current = null; }, []);
+  useEffect(() => () => {
+    if (frame.current !== null) cancelAnimationFrame(frame.current);
+    frame.current = null;
+  }, []);
   const fit = useCallback(() => {
-    const el = vpRef.current;
+    const el = viewport.current;
     if (!el) return;
-    const k = Math.max(0.65, Math.min(el.clientWidth / worldW, el.clientHeight / worldH, 1));
+    const k = Math.max(0.65, Math.min(el.clientWidth / width, el.clientHeight / worldHeight, 1));
     const center = pos.get(centerId);
-    scheduleView({ k, x: center ? el.clientWidth / 2 - (center.x + BOX_W / 2) * k : 0,
-      y: center ? el.clientHeight / 2 - (center.y + HEAD_H + BOX_H / 2) * k : 0 });
-  }, [worldW, worldH, pos, centerId, scheduleView]);
-  useEffect(() => { interacted.current = false; fit(); }, [fit, centerId]);
+    scheduleView({
+      k,
+      x: center ? el.clientWidth / 2 - (center.x + BOX_W / 2) * k : 0,
+      y: center ? el.clientHeight / 2 - (center.y + HEAD_H + BOX_H / 2) * k : 0,
+    });
+  }, [width, worldHeight, pos, centerId, scheduleView]);
+  /** Zooms by a factor and keeps the point (x, y) of the viewport where it is. */
+  const zoom = useCallback((factor: number, x: number, y: number) => {
+    interacted.current = true;
+    const v = viewRef.current;
+    const k = Math.min(2, Math.max(0.3, v.k * factor));
+    scheduleView({ k, x: x - ((x - v.x) / v.k) * k, y: y - ((y - v.y) / v.k) * k });
+  }, [scheduleView]);
+  const zoomBy = (factor: number) =>
+    zoom(factor, (viewport.current?.clientWidth ?? 0) / 2, (viewport.current?.clientHeight ?? 0) / 2);
   useEffect(() => {
-    const el = vpRef.current;
+    interacted.current = false;
+    fit();
+    const el = viewport.current;
     if (!el) return;
     const onWheel = (e: WheelEvent) => {
       e.preventDefault();
-      interacted.current = true;
       const rect = el.getBoundingClientRect();
-      const px = e.clientX - rect.left;
-      const py = e.clientY - rect.top;
-      const v = viewRef.current;
-      const k = Math.min(2, Math.max(0.3, v.k * Math.exp(-e.deltaY * 0.0015)));
-      scheduleView({ k, x: px - ((px - v.x) / v.k) * k, y: py - ((py - v.y) / v.k) * k });
+      zoom(Math.exp(-e.deltaY * 0.0015), e.clientX - rect.left, e.clientY - rect.top);
     };
     el.addEventListener("wheel", onWheel, { passive: false });
-    const ro = new ResizeObserver(() => { if (!interacted.current) fit(); });
-    ro.observe(el);
-    return () => { el.removeEventListener("wheel", onWheel); ro.disconnect(); };
-  }, [fit, scheduleView]);
-  const zoomBy = (f: number) => {
-    interacted.current = true;
-    const el = vpRef.current;
-    const v = viewRef.current;
-    const k = Math.min(2, Math.max(0.3, v.k * f));
-    const cx = (el?.clientWidth ?? 0) / 2;
-    const cy = (el?.clientHeight ?? 0) / 2;
-    scheduleView({ k, x: cx - ((cx - v.x) / v.k) * k, y: cy - ((cy - v.y) / v.k) * k });
-  };
+    const resized = new ResizeObserver(() => { if (!interacted.current) fit(); });
+    resized.observe(el);
+    return () => { el.removeEventListener("wheel", onWheel); resized.disconnect(); };
+  }, [fit, zoom]);
 
-  const onPointerDown = (e: React.PointerEvent) => {
+  const onPointerDown = (e: PointerEvent) => {
     drag.current = { px: e.clientX, py: e.clientY, vx: viewRef.current.x, vy: viewRef.current.y };
     dragMoved.current = false;
     try { (e.target as HTMLElement).setPointerCapture?.(e.pointerId); } catch { /* synthetic pointer */ }
   };
-  const onPointerMove = (e: React.PointerEvent) => {
+  const onPointerMove = (e: PointerEvent) => {
     if (!drag.current) return;
     const dx = e.clientX - drag.current.px;
     const dy = e.clientY - drag.current.py;
     if (Math.abs(dx) + Math.abs(dy) > 4) { dragMoved.current = true; interacted.current = true; setDragging(true); }
     if (dragMoved.current)
-      scheduleView({ ...viewRef.current, x: drag.current!.vx + dx, y: drag.current!.vy + dy });
+      scheduleView({ ...viewRef.current, x: drag.current.vx + dx, y: drag.current.vy + dy });
   };
   const onPointerUp = () => {
     drag.current = null;
     setDragging(false);
     window.setTimeout(() => { dragMoved.current = false; }, 0);
   };
-  const pick = (id: string) => { if (!dragMoved.current) setSelectedId(id); };
 
+  // Panning only moves this layer, so its content is not rendered again for every frame.
   const layers = useMemo(() => <>
-            <svg className="flow-edges" width={worldW} height={worldH}
-              viewBox={`0 0 ${worldW} ${worldH}`} aria-hidden>
-              <GraphDefs clipId={`flow-clip-${uid}`} w={BOX_W} h={BOX_H} rx={10} />
-              {flowPairs.map(({ e, pair }, i) => {
-                const from = { ...pair.from, y: pair.from.y + HEAD_H };
-                const to = { ...pair.to, y: pair.to.y + HEAD_H };
-                const d = pair.vertical ? elbowPathVertical(from, to) : elbowPath(from, to);
-                const dim = focus !== null
-                  && !(focus.has(pair.from.node.id) && focus.has(pair.to.node.id));
-                return (
-                  <g key={i} opacity={dim ? 0.12 : 1}>
-                    <FlowEdge id={`fe-${uid}-${i}`} d={d}
-                      tone={egoTone(e.kind)} animate={animate && !dim && animatedEdges.has(e)}
-                      inferred={e.evidence?.rule?.startsWith("framework:")}
-                      label={`${evidenceLabel(e.evidence?.rule, e.props, e.kind)}: ${nodeLabel(pair.from.node)} → ${nodeLabel(pair.to.node)}`} />
-                  </g>);
-              })}
-            </svg>
-            {colHeads.map(({ h, i }) => (
-              <span key={h} className="fcol-pill"
-                style={{ left: placed.find(p => p.col === i)?.x ?? 16, top: 4 }}>{h}</span>
-            ))}
-            {placed.map(({ node, x, y }) => {
-              const isCenter = node.id === centerId;
-              const isSel = node.id === selectedId;
-              const dim = focus !== null && !focus.has(node.id);
-              const canOpen = node.kind === "ApiEndpoint" && !isCenter;
-              const owner = node.repo_id && node.service_id ? ` · ${node.repo_id}::${node.service_id}` : "";
-              return (
-                <div key={node.id} role="button" tabIndex={0}
-                  className={`fnode ${isCenter ? "center" : ""} ${isSel ? "selected" : ""} ${dim ? "dim" : ""}`}
-                  style={{ left: x, top: y + HEAD_H, width: BOX_W, height: BOX_H }}
-                  aria-pressed={isSel}
-                  aria-label={`${nodeLabel(node)} · ${node.kind}${owner}`}
-                  title={`${nodeLabel(node)} · ${node.kind}${node.file ? ` · ${node.file}:${node.line_start}` : ""}`}
-                  onClick={() => pick(node.id)}
-                  onKeyDown={(e) => {
-                    if (e.target === e.currentTarget && (e.key === "Enter" || e.key === " ")) {
-                      e.preventDefault();
-                      pick(node.id);
-                    }
-                  }}
-                  onDoubleClick={() => {
-                    if (canOpen) openApi(node.id);
-                  }}>
-                  <span className="fnode-r1">
-                    <span className={`fnode-dot ${kindDot(node.kind)}`} aria-hidden />
-                    <span className="fnode-title mono">{nodeLabel(node)}</span>
-                    {node.props.deprecated === "true" && (
-                      <span className="chip tone-off fnode-chip">deprecated</span>)}
-                    {canOpen && (
-                      <button type="button" className="iconbtn sm fnode-open"
-                        aria-label={`Open ${nodeLabel(node)} API page${owner}`}
-                        title={`Open ${nodeLabel(node)} API page${owner}`}
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          if (!dragMoved.current) openApi(node.id);
-                        }}
-                        onDoubleClick={(e) => e.stopPropagation()}>
-                        <ArrowUpRight size={13} aria-hidden />
-                      </button>)}
-                  </span>
-                  <span className="fnode-sub">{nodeSub(node)}</span>
-                </div>);
-            })}
-  </>, [worldW, worldH, uid, flowPairs, focus, animate, animatedEdges, placed, centerId, selectedId, openApi]);
+    <svg className="flow-edges" width={width} height={worldHeight} viewBox={`0 0 ${width} ${worldHeight}`} aria-hidden>
+      <ArrowMarker id={`arrow-${uid}`} />
+      {flowPairs.map(({ e, pair }, i) => {
+        const from = { ...pair.from, y: pair.from.y + HEAD_H };
+        const to = { ...pair.to, y: pair.to.y + HEAD_H };
+        const dim = focus !== null && !(focus.has(pair.from.node.id) && focus.has(pair.to.node.id));
+        return (
+          <g key={i} opacity={dim ? 0.12 : 1}>
+            <FlowEdge id={`edge-${uid}-${i}`} arrow={`arrow-${uid}`} tone={edgeTone(e.kind)}
+              d={pair.vertical ? elbowPathVertical(from, to) : elbowPath(from, to)}
+              animate={animate && !dim && animated.has(e)}
+              dashed={e.evidence?.rule?.startsWith("framework:")}
+              label={`${evidenceLabel(e.evidence?.rule, e.props, e.kind)}: ${nodeLabel(pair.from.node)} → ${nodeLabel(pair.to.node)}`} />
+          </g>
+        );
+      })}
+    </svg>
+    {heads.map(({ label, x }) => <Chip key={label} mono={false} className="flow-head" style={{ left: x }}>{label}</Chip>)}
+    {placed.map(({ node, x, y }) => {
+      const isCenter = node.id === centerId;
+      const canOpen = node.kind === "ApiEndpoint" && !isCenter;
+      const open = () => { if (!dragMoved.current) go({ kind: "api", id: node.id }); };
+      const name = nodeLabel(node);
+      const owner = node.repo_id && node.service_id ? ` · ${node.repo_id}::${node.service_id}` : "";
+      return (
+        <FlowCard key={node.id} x={x} y={y + HEAD_H} tone={TONES[node.kind] ?? "info"} name={name} sub={nodeSub(node)}
+          chip={node.props.deprecated === "true" && <Chip mono={false} tone="off">deprecated</Chip>}
+          center={isCenter} selected={node.id === selectedId} faded={focus !== null && !focus.has(node.id)}
+          aria-label={`${name} · ${node.kind}${owner}`}
+          title={`${name} · ${node.kind}${node.file && ` · ${node.file}:${node.line_start}`}`}
+          onClick={() => { if (!dragMoved.current) setSelectedId(node.id); }}
+          onDoubleClick={canOpen ? open : undefined}>
+          {canOpen && <IconButton size="sm" className="flow-open" label={`Open ${name} API page${owner}`} onClick={open}>
+            <ArrowUpRight size={13} aria-hidden /></IconButton>}
+        </FlowCard>
+      );
+    })}
+  </>, [width, worldHeight, uid, flowPairs, focus, animate, animated, heads, placed, centerId, selectedId, go]);
 
   return (
-    <div className={`flow-shell ${embedded ? "embedded" : ""}`}>
-      <div className="graphwrap flow-main">
-        <div className="graphbar">
-          <span className="dim t-sm">Drag to pan · scroll to zoom · click a node to inspect · use the arrow on an API card to open it</span>
+    <WithInspector inspector={selected && (
+      <NodeInspector key={selected.id} node={selected} graph={graph} centerId={centerId}
+        onClose={() => setSelectedId(null)} onSelect={setSelectedId} />)}>
+      <div className="flow-box stack">
+        <div className="row wrap dim t-sm">
+          <span className="row wrap">
+            <Dot tone="accent" size={8} /> API call
+            <Dot tone="info" size={8} /> in-service code
+            <Dot size={8} /> exposes
+          </span>
+          {graph.truncated && <Chip mono={false} tone="risk">
+            {graph.page ? "Paged" : "Partial"} graph · {graph.total_symbols ?? "?"} symbols · {graph.total_callers ?? "?"} callers</Chip>}
           <span className="spacer" />
-          <span className="glegend dim t-sm">
-            <span className="gdot-inline call" /> API call
-            <span className="gdot-inline code" /> in-service code
-            <span className="gdot-inline meta" /> exposes
+          <span className="row" role="group" aria-label="Zoom">
+            <IconButton size="sm" label="Zoom out" onClick={() => zoomBy(1 / 1.2)}><Minus size={13} aria-hidden /></IconButton>
+            <span className="mono flow-scale">{Math.round(view.k * 100)}%</span>
+            <IconButton size="sm" label="Zoom in" onClick={() => zoomBy(1.2)}><Plus size={13} aria-hidden /></IconButton>
+            <IconButton size="sm" label="Fit to view" onClick={() => { interacted.current = false; fit(); }}>
+              <Maximize size={13} aria-hidden /></IconButton>
           </span>
-          <span className="row" style={{ gap: 2 }} role="group" aria-label="Zoom">
-            <button type="button" className="iconbtn sm" aria-label="Zoom out"
-              onClick={() => zoomBy(1 / 1.2)}><Minus size={13} aria-hidden /></button>
-            <span className="dim mono t-sm" style={{ minWidth: 38, textAlign: "center" }}>
-              {Math.round(view.k * 100)}%</span>
-            <button type="button" className="iconbtn sm" aria-label="Zoom in"
-              onClick={() => zoomBy(1.2)}><Plus size={13} aria-hidden /></button>
-            <button type="button" className="iconbtn sm" aria-label="Fit to view"
-              onClick={() => { interacted.current = false; fit(); }}>
-              <Maximize size={13} aria-hidden /></button>
-          </span>
-          {graph.truncated && <span className="chip tone-risk">{graph.page ? "Paged" : "Partial"} graph · {graph.total_symbols ?? "?"} symbols · {graph.total_callers ?? "?"} callers</span>}
-          <button className="btn sm ghost" aria-pressed={showHelpers} onClick={() => setShowHelpers(v => !v)}>{showHelpers ? "Hide" : "Show"} internal helpers</button>
+          <Button variant="ghost" size="sm" aria-pressed={showHelpers} onClick={() => setShowHelpers(!showHelpers)}>
+            {showHelpers ? "Hide" : "Show"} internal helpers</Button>
           <FlowToggle animate={animate} setAnimate={setPlaying} reduced={reduced} />
         </div>
-        <div ref={vpRef} className="flow-vp" style={{ height: vpHeight }}
+        <div ref={viewport} className="flow-view" style={{ height: viewHeight }}
           role="application" aria-label="API flow canvas"
           onPointerDown={onPointerDown} onPointerMove={onPointerMove}
           onPointerUp={onPointerUp} onPointerLeave={onPointerUp}
           onClick={(e) => {
-            if (!dragMoved.current && !(e.target as HTMLElement).closest(".fnode"))
-              setSelectedId(null);
+            if (!dragMoved.current && !(e.target as Element).closest(".flow-place")) setSelectedId(null);
           }}>
-          <div className="flow-world"
-            style={{
-              width: worldW, height: worldH,
-              transform: `translate(${view.x}px, ${view.y}px) scale(${view.k})`,
-            }}>
-            {layers}
-          </div>
+          <div className="flow-world" style={{
+            width, height: worldHeight, transform: `translate(${view.x}px, ${view.y}px) scale(${view.k})`,
+          }}>{layers}</div>
         </div>
+        <p className="dim t-sm">
+          Drag to pan · scroll to zoom · click a node to inspect · use the arrow on an API card to open it</p>
       </div>
-      {selected && (
-        <NodeInspector key={selected.id} node={selected} graph={graph}
-          centerId={centerId} onClose={() => setSelectedId(null)}
-          onSelect={setSelectedId} openApi={openApi} go={go} />
-      )}
-    </div>
+    </WithInspector>
   );
 }

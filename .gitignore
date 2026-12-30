@@ -216,3 +216,10 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+# Linked worktrees have their own Git history.
+/.worktrees/
+
+# Only the approved package belongs in the public checkout.
+web/vendor/*.tgz
+!web/vendor/arc-ui-react-0.1.0.tgz

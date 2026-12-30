@@ -1,66 +1,69 @@
-/* Services — the service catalog. Light rows derived from the
-   service/API lists only; call structure is explored per API, never
-   as a whole-graph overview. */
-import { useMemo, useState } from "react";
+import { useState } from "react";
+import { Plus } from "lucide-react";
 import {
-  EmptyState, Page, PageHeader,
-} from "@components";
+  ButtonLink, EmptyState, FilterBar, Page, PageBody, PageHeader, ResourceView, SearchInput, Table, Tile,
+  type Resource,
+} from "@arc-ui/react";
+import { useNavigation } from "@components";
 import { serviceRows } from "@base/catalog";
-import type { GNode, Route } from "@base/types";
+import type { GNode } from "@base/types";
 import { IndexCard } from "./IndexCard";
 
-export function ServicesPage({ services, apis, go, bump }: {
-  services: GNode[]; apis: GNode[];
-  go: (r: Route) => void; bump: () => void;
+/** Every service with its number of APIs. How services call each other is shown per API. */
+export function ServicesPage({ services, apis, onIndexed }: {
+  services: Resource<GNode[]>;
+  apis: Resource<GNode[]>;
+  onIndexed: () => void;
 }) {
-  const [q, setQ] = useState("");
-  const rows = useMemo(() => serviceRows(services, apis), [services, apis]);
-  const shown = rows.filter((r) =>
-    r.service.service_id.toLowerCase().includes(q.toLowerCase()));
+  const { href } = useNavigation();
+  const [query, setQuery] = useState("");
   return (
     <Page>
-      <PageHeader title="Services"
-        sub={`${services.length} indexed`}
-        actions={<button className="btn primary" onClick={() => go({ kind: "onboard" })}>
-          + Onboard repo</button>} />
-      <div className="filter-bar">
-        <span className="spacer" />
-        <input className="field filter-q" placeholder="Filter services…"
-          aria-label="Filter services" value={q}
-          onChange={(e) => setQ(e.target.value)} />
-      </div>
-      <div className="page-pad stack" style={{ paddingTop: 8 }}>
-        <IndexCard bump={bump} />
-        {services.length === 0 ? (
-          <EmptyState title="No services indexed yet"
-            text="Index a repo above, or run `axon index --repo .` from the CLI." />
-        ) : (
-          <div className="svc-table svc-table-light" role="table" aria-label="Service catalog">
-            <div className="svc-head" role="row">
-              <span>Service</span><span>APIs</span>
-              <span>Deprecated</span>
-            </div>
-            {shown.map((r) => (
-                <button key={r.service.id} className="svc-row trow" role="row"
-                  onClick={() => go({ kind: "service", id: r.service.service_id, repo: r.service.repo_id })}>
-                  <span className="svc-name">
-                    <span className="svc-ic">{r.service.service_id[0]?.toUpperCase()}</span>
-                    <span className="grow truncate">
-                      <span className="svc-title">{r.service.service_id}</span>
-                      <span className="dim t-sm">
-                        {r.service.repo_id} · {r.service.props.framework || r.service.props.language || "auto"}
+      <PageHeader title="Services" sub={services.data && `${services.data.length} indexed`}
+        actions={<ButtonLink variant="primary" href={href({ kind: "onboard" })}>
+          <Plus size={14} aria-hidden /> Onboard repo</ButtonLink>} />
+      <FilterBar>
+        <SearchInput label="Filter services" placeholder="Filter services…" value={query} onChange={setQuery} />
+      </FilterBar>
+      <PageBody className="stack">
+        <IndexCard onIndexed={onIndexed} />
+        <ResourceView resource={services} errorTitle="Could not load the services">
+          {(all) => all.length === 0 ? (
+            <EmptyState title="No services indexed yet"
+              text={<>Index a repo above, or run <code className="c one-line">axon index --repo .</code> from the CLI.</>} />
+          ) : (
+            <Table className="flush" label="Service catalog"
+              rows={serviceRows(all, apis.data ?? []).filter(({ service }) =>
+                service.service_id.toLowerCase().includes(query.toLowerCase()))}
+              rowKey={({ service }) => service.id}
+              rowHref={({ service }) => href({ kind: "service", id: service.service_id, repo: service.repo_id })}
+              empty={<EmptyState text="No services match — clear the filter." />}
+              columns={[
+                {
+                  key: "service", header: "Service", sortBy: ({ service }) => service.service_id,
+                  cell: ({ service }) => (
+                    <span className="row">
+                      <Tile>{service.service_id[0]?.toUpperCase()}</Tile>
+                      <span>
+                        <strong className="one-line">{service.service_id}</strong><br />
+                        <span className="dim t-sm">
+                          {service.repo_id} · {service.props.framework || service.props.language || "auto"}</span>
                       </span>
                     </span>
-                  </span>
-                  <span className="muted">{r.apis}</span>
-                  <span className="muted">{r.deprecated}</span>
-                </button>))}
-            {shown.length === 0 && (
-              <p className="dim t-sm" style={{ padding: "12px 4px" }}>
-                No services match — clear the filter.</p>)}
-          </div>
-        )}
-      </div>
+                  ),
+                },
+                {
+                  key: "apis", header: "APIs", align: "end", width: "90px",
+                  sortBy: (row) => row.apis, descendingFirst: true, cell: (row) => row.apis,
+                },
+                {
+                  key: "deprecated", header: "Deprecated", align: "end", width: "120px",
+                  sortBy: (row) => row.deprecated, descendingFirst: true, cell: (row) => apis.data ? row.deprecated : "–",
+                },
+              ]} />
+          )}
+        </ResourceView>
+      </PageBody>
     </Page>
   );
 }

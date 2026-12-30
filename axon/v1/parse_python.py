@@ -225,12 +225,6 @@ class _Visitor(ast.NodeVisitor):
         self.generic_visit(node)
         self.http_name_scopes.pop()
 
-    def visit_Lambda(self, node: ast.Lambda) -> None:
-        self.visit(node.args)
-        self.http_name_scopes.append((_http_names([node.body], node.args), False))
-        self.visit(node.body)
-        self.http_name_scopes.pop()
-
     def _http_name(self, name: str) -> str:
         for depth, (scope, is_class) in enumerate(reversed(self.http_name_scopes)):
             if is_class and depth:
@@ -780,7 +774,11 @@ class _Visitor(ast.NodeVisitor):
         with self._local_route_names(names):
             for name in names:
                 self.route_bindings[self._caller(), name] = None
-            self.visit(node.body)
+            self.http_name_scopes.append((_http_names([node.body], node.args), False))
+            try:
+                self.visit(node.body)
+            finally:
+                self.http_name_scopes.pop()
 
     def visit_ExceptHandler(self, node: ast.ExceptHandler) -> None:
         if node.name:

@@ -1,281 +1,206 @@
-/* Axon web — app-specific layout on top of the copied Arc design
-   system (base/tokens.css + base/primitives.css). Static looks that
-   repeat live here; one-off dynamic values stay inline. */
+/* What is Axon's own: old content while the next loads, names and rows of its tables, and the
+   drawings of the graph. Everything else comes from the library. */
 
-/* ── Page scaffolding ──────────────────────────────────────────────── */
-.filter-bar{display:flex;gap:6px;padding:12px var(--page-pad) 4px;align-items:center;flex-wrap:wrap}
-.filter-q{width:220px;margin-bottom:0}
-.filter-q.wide{width:300px}
-/* Keep every repository reachable in a long list or a folded sidebar. */
-.side.collapsed{overflow:visible}
-.side .ws-pop{max-height:calc(100dvh - 60px);overflow-y:auto;overscroll-behavior:contain}
-.side .wsrow{overflow-wrap:anywhere}
-@media (max-width:680px){
-  .searchbtn span,.searchbtn kbd{display:none}
-  main>header{overflow-wrap:anywhere}
-}
-.stats-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:10px;margin-bottom:6px}
-.split{display:grid;grid-template-columns:repeat(auto-fit,minmax(320px,1fr));gap:10px 22px}
-
-/* ── Service catalog table (Arc list rows as a grid) ───────────────── */
-.svc-table{display:flex;flex-direction:column}
-.svc-head,.svc-row{display:grid;grid-template-columns:minmax(240px,1fr) 130px 70px 90px 90px 130px;
-  gap:12px;align-items:center;padding:10px 6px}
-.svc-table-light .svc-head,.svc-table-light .svc-row{
-  grid-template-columns:minmax(240px,1fr) 70px 110px}
-.svc-head{color:var(--tx-3);font-size:var(--fs-sm);border-bottom:1px solid var(--line-soft)}
-.svc-row{width:100%;text-align:left;border-radius:var(--r-m);font-size:var(--fs-md)}
-.svc-name{display:flex;gap:11px;align-items:center;min-width:0}
-.svc-title{display:block;font-weight:var(--fw-medium);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.svc-ic{width:26px;height:26px;border-radius:7px;background:var(--bg-3);color:var(--tx-2);
-  display:inline-flex;align-items:center;justify-content:center;flex:none;font-size:12px;font-weight:var(--fw-semibold)}
-.svc-ic.lg{width:30px;height:30px;border-radius:8px;font-size:14px}
-.svc-ic.sm{width:22px;height:22px;border-radius:6px}
-
-/* ── Attention / link rows ─────────────────────────────────────────── */
-.card.attn{display:flex;flex-direction:column;gap:2px;padding:10px 12px}
-.attn-row{display:flex;align-items:center;gap:9px;width:100%;text-align:left;
-  padding:7px 8px;border-radius:var(--r-s);font-size:var(--fs-md);color:var(--tx-2)}
-.attn-row:hover{background:var(--bg-hover);color:var(--tx)}
-.attn-row.static:hover{background:none;color:var(--tx-2)}
-.call-sites{overflow-wrap:anywhere;padding:0 8px 7px;color:var(--tx-2);font-size:var(--fs-sm)}
-.call-sites summary{width:fit-content;cursor:pointer}
-.call-sites ul{padding-inline-start:20px;margin-block:6px 0}
-.flow-arrow-ic{vertical-align:-2px;margin:0 5px;color:var(--tx-3)}
-
-/* ── API catalog table ─────────────────────────────────────────────── */
-.apis{width:100%;border-collapse:collapse;font-size:var(--fs-md)}
-.apis th{text-align:left;color:var(--tx-3);font-weight:var(--fw-medium);
-  padding:8px 10px;border-bottom:1px solid var(--line-soft)}
-.apis td{padding:8px 10px;border-bottom:1px solid var(--line-soft)}
-.apis tr.trow{cursor:pointer}
-.chip.method{min-width:52px;justify-content:center;font-weight:var(--fw-semibold)}
-button.chip.cite{cursor:pointer}
-button.chip.cite:hover{color:var(--tx);border-color:var(--tx-3)}
-
-/* ── Graphs: service map + per-API ego graph ───────────────────────── */
-.graphwrap{overflow:auto;background:var(--bg-1);border:1px solid var(--line-soft);
-  border-radius:var(--r-m);padding:8px}
-.graphbar{display:flex;align-items:center;gap:10px;padding:2px 4px 8px;flex-wrap:wrap}
-.diagram-controls{margin-bottom:var(--sp-2)}
-.graph{width:100%;min-width:880px;height:auto}
-.graph.svcmap{min-width:680px}
-.ghead{fill:var(--tx-3);font-size:11px;letter-spacing:.06em;text-transform:uppercase}
-.gbox{fill:var(--bg-2);stroke:var(--line)}
-.gbox.center{stroke:var(--accent);stroke-width:2}
-.gbox.external{stroke-dasharray:5 4}
-.gnode.clickable{cursor:pointer}
-.gnode.clickable:hover .gbox{stroke:var(--tx-2)}
-.gtitle{fill:var(--tx);font-size:11px;font-family:var(--mono)}
-.gtitle.svc{font-family:var(--font);font-size:13px;font-weight:600}
-.gsub{fill:var(--tx-3);font-size:10px}
-.gdot-svc{fill:var(--ok)}
-.gdot-ext{fill:var(--risk)}
-.gedge-count{fill:var(--bg-3);stroke:var(--line)}
-.gedge-count-tx{fill:var(--tx);font-size:10px;font-family:var(--mono)}
-.glegend{display:inline-flex;gap:6px;align-items:center}
-.gdot-inline{width:8px;height:8px;border-radius:50%;display:inline-block;margin-left:8px}
-.gdot-inline.call{background:var(--accent)}
-.gdot-inline.code{background:var(--info)}
-.gdot-inline.meta{background:var(--tx-3)}
-
-/* Call flow: arrowhead + marching dash + travelling packets.
-   Direction = path direction (call direction). */
-.framework-flow .gedge-base{stroke-dasharray:6 5}
-.gedge-base{stroke:var(--line);stroke-width:1.5}
-.flowedge.tone-call .gedge-base{stroke:color-mix(in srgb, var(--accent) 45%, var(--line))}
-.flowedge.tone-code .gedge-base{stroke:color-mix(in srgb, var(--info) 35%, var(--line))}
-.flowedge.tone-meta .gedge-base{stroke:var(--tx-3);stroke-dasharray:3 5}
-.gedge-dash{stroke-width:1.5;stroke-dasharray:6 14;opacity:.9;animation:flowdash 1.1s linear infinite}
-.flowedge.tone-call .gedge-dash{stroke:var(--accent)}
-.flowedge.tone-code .gedge-dash{stroke:var(--info)}
-@keyframes flowdash{to{stroke-dashoffset:-20}}
-.gpacket{fill:var(--accent)}
-.flowedge.tone-code .gpacket{fill:var(--info)}
-@media (prefers-reduced-motion:reduce){
-  .gedge-dash{animation:none}
+/* Old content while the next is on its way. The delay hides it when the answer is fast. */
+.steady {
+  transition: opacity var(--dur);
 }
 
-/* ── API flow canvas (decision-tree cards + elbow connectors) ──────── */
-.flow-shell{display:flex;gap:12px;align-items:stretch}
-.flow-shell:has(.inspector) .glegend{display:none}
-.flow-main{flex:1;min-width:0}
-.flow-vp{position:relative;overflow:hidden;border-radius:var(--r-s);
-  cursor:grab;touch-action:none;user-select:none}
-.flow-vp:active{cursor:grabbing}
-.flow-world{position:absolute;left:0;top:0;transform-origin:0 0}
-.flow-edges{position:absolute;left:0;top:0;overflow:visible;pointer-events:none}
-.flow-edges .flowedge{pointer-events:auto}
-.fcol-pill{position:absolute;padding:2px 9px;border-radius:var(--r-pill);
-  background:var(--bg-2);border:1px solid var(--line-soft);color:var(--tx-3);
-  font-size:10.5px;letter-spacing:.06em;text-transform:uppercase;white-space:nowrap}
-.fnode{position:absolute;display:flex;flex-direction:column;justify-content:center;gap:3px;
-  padding:8px 12px;text-align:left;background:var(--bg-2);border:1px solid var(--line);
-  border-radius:var(--r-m);color:var(--tx);cursor:pointer;
-  box-shadow:0 1px 3px #0006;transition:opacity .25s var(--ease),border-color .15s,box-shadow .2s}
-.fnode:hover{border-color:var(--tx-3)}
-.fnode:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
-.fnode-open{flex:none;margin-left:2px}
-.fnode-open:focus-visible{outline:2px solid var(--accent);outline-offset:1px}
-.fnode.center{border-color:var(--accent)}
-.fnode.selected{border-color:var(--accent);box-shadow:0 0 0 2px color-mix(in srgb, var(--accent) 45%, transparent),var(--shadow-pop)}
-.fnode.dim{opacity:.28}
-.fnode-r1{display:flex;align-items:center;gap:7px;min-width:0}
-.fnode-dot{width:8px;height:8px;border-radius:50%;flex:none}
-.fnode-dot.call{background:var(--accent)} .fnode-dot.code{background:var(--info)}
-.fnode-dot.svc{background:var(--ok)} .fnode-dot.ext{background:var(--risk)}
-.fnode-title{flex:1;min-width:0;font-size:12px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.fnode-chip{flex:none}
-.fnode-sub{font-size:11px;color:var(--tx-3);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-
-/* ── Node inspector (right sidebar) ────────────────────────────────── */
-.inspector{width:324px;flex:none;display:flex;flex-direction:column;min-height:0;
-  background:var(--bg-2);border:1px solid var(--line);border-radius:var(--r-m);
-  padding:12px 14px;animation:inspIn .22s var(--ease)}
-@keyframes inspIn{from{opacity:0;transform:translateX(10px)}}
-.insp-head{display:flex;align-items:center;gap:6px}
-.insp-title{font-size:var(--fs-md);font-weight:var(--fw-semibold);margin:10px 0 2px;overflow-wrap:anywhere}
-.insp-tabs{display:flex;gap:4px;margin:10px 0 4px}
-.insp-body{overflow-y:auto;min-height:0;padding-top:6px}
-.insp-row{display:flex;gap:10px;align-items:baseline;padding:5px 0;border-bottom:1px solid var(--line-soft)}
-.insp-k{flex:none;width:78px;font-size:11px;color:var(--tx-3);letter-spacing:.04em;text-transform:uppercase}
-.insp-v{flex:1;min-width:0;font-size:var(--fs-sm);overflow-wrap:anywhere}
-.insp-loc{display:inline-flex;align-items:center;gap:5px}
-.insp-id{font-size:11px}
-.insp-sub{margin:14px 0 6px}
-.connection-site{display:block}
-.btn.insp-action{justify-content:flex-start;width:100%}
-.insp-note{margin-top:12px}
-@media (max-width:980px){
-  .flow-shell{flex-direction:column}
-  .inspector{width:100%}
+.steady[aria-busy="true"] {
+  opacity: 0.55;
+  transition-delay: 0.2s;
 }
 
-@media (max-width:820px){
-  .graph{min-width:740px}
-  .svc-head,.svc-row{grid-template-columns:minmax(180px,1fr) 110px 60px 80px}
-  .svc-table-light .svc-head,.svc-table-light .svc-row{
-    grid-template-columns:minmax(180px,1fr) 60px 80px}
-  .svc-head span:nth-child(5),.svc-row span:nth-child(5),
-  .svc-head span:nth-child(6),.svc-row span:nth-child(6){display:none}
+/* Paths start in one line when every method is as wide. */
+.method {
+  justify-content: center;
+  min-width: 52px;
+  font-weight: var(--fw-semibold);
 }
 
-/* Function catalog: aligned filters, bounded cells and evidence inspector. */
-.fn-filters{gap:8px}
-.fn-filters .filter-q.wide{flex:1 1 220px;width:auto;min-width:160px;max-width:340px}
-.fn-filters .switch{flex:none}
-.fn-filters .switch button{white-space:nowrap}
-.fn-inspector .insp-title:focus{outline:none}
-.fn-options{padding-top:8px;padding-bottom:10px;gap:10px 14px}
-.fn-toggle{display:inline-flex;align-items:center;gap:6px;font-size:var(--fs-sm);color:var(--tx-2);cursor:pointer}
-.fn-toggle input{accent-color:var(--accent)}
-.fn-filter-divider{height:18px;border-left:1px solid var(--line)}
-.fn-content{padding-top:8px}
-.fn-content>.banner{margin-bottom:14px}
-.fn-table-scroll{width:100%;overflow-x:auto}
-.fn-table{min-width:920px}
-.fn-table th,.fn-table td{vertical-align:middle}
-.fn-table .num{text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap}
-.fn-table .trow:hover,.fn-table .fn-selected{background:var(--bg-hover)}
-.fn-table .trow:focus-visible{outline:2px solid var(--accent);outline-offset:-2px;background:var(--bg-hover)}
-.fn-cell{min-width:0;max-width:300px;display:flex;flex-direction:column;gap:4px}
-.fn-name{display:block;min-width:0;max-width:300px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.fn-package{display:block;max-width:220px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.fn-location{display:block;max-width:320px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.fn-owner{white-space:nowrap;flex:none}
-.fn-table .chip{white-space:nowrap}
-.fn-chips{display:flex;align-items:center;flex-wrap:wrap;gap:5px}
-.fn-cross{display:inline-block;margin-left:6px;vertical-align:1px;font-size:9px;white-space:nowrap}
-.fn-group th{padding-top:16px;color:var(--tx);background:var(--bg-2)}
-.fn-pagination{padding-top:14px}
-.fn-inspector{width:370px;max-height:calc(100vh - 230px);position:sticky;top:0}
-.fn-break{overflow-wrap:anywhere}
-.fn-actions{display:flex;flex-wrap:wrap;gap:6px;margin:10px 0 2px}
-.fn-evidence{padding:10px 0;border-bottom:1px solid var(--line-soft)}
-.fn-other-service{border-left:2px solid var(--info);padding-left:10px}
-.fn-path{list-style:none;padding:0;margin:8px 0 0;display:flex;flex-direction:column;gap:8px;overflow-wrap:anywhere}
-.fn-path-loc{display:block;font-size:10px;margin-top:2px}
-.fn-skeleton-row{height:55px;border-bottom:1px solid var(--line-soft);background:linear-gradient(90deg,var(--bg-2),var(--bg-3),var(--bg-2));background-size:200% 100%;animation:fn-loading 1.5s ease infinite}
-@keyframes fn-loading{to{background-position:-200% 0}}
-.multi-select{position:relative;flex:none}
-.multi-select>.btn{gap:12px}
-.multi-select>.btn.active{border-color:var(--accent)}
-.multi-popover{position:absolute;z-index:30;top:calc(100% + 6px);left:0;width:300px;max-width:80vw;padding:8px;background:var(--bg-2);border:1px solid var(--line);border-radius:var(--r-m);box-shadow:var(--shadow-pop)}
-.multi-popover .field{width:100%;margin-bottom:6px}
-.multi-options{max-height:280px;overflow-y:auto}
-.multi-option{display:flex;align-items:center;gap:8px;width:100%;padding:8px;border-radius:var(--r-s);text-align:left;font-size:var(--fs-sm)}
-.multi-option:hover,.multi-option:focus-visible{background:var(--bg-hover)}
-.multi-option[aria-selected=true]{color:var(--accent)}
-.multi-check{display:inline-flex;align-items:center;justify-content:center;width:15px;height:15px;flex:none;border:1px solid var(--line);border-radius:3px}
-@media(max-width:1100px){.fn-shell{flex-direction:column}.fn-inspector{width:100%;position:static;max-height:none}}
-@media(prefers-reduced-motion:reduce){.fn-skeleton-row{animation:none}.fn-inspector{animation:none}}
+/* Names of services and commands stay in one piece. A narrow table scrolls instead. */
+.one-line {
+  white-space: nowrap;
+}
 
-.fn-group-button{display:flex;align-items:center;gap:5px;text-align:left;width:100%;padding:3px 0;font-weight:var(--fw-medium)}
-.fn-group-button:disabled{opacity:1;cursor:default}
+/* Long names and places in the code leave room for the other columns. */
+.code-name {
+  display: block;
+  max-width: 320px;
+}
 
-/* Ask: compact graph evidence, with query metadata kept secondary. */
-.ask-page { flex: 1; overflow-y: auto; display: flex; flex-direction: column; }
-.ask-content { flex: 1; width: min(760px, 94vw); margin: 0 auto; padding: 26px 0 24px; }
-.ask-empty { padding-top: 16vh; }
-.ask-intro { margin-bottom: var(--sp-5); color: var(--tx-3); }
-.ask-intro h1 { font-size: var(--fs-xl); font-weight: 500; color: var(--tx); margin-bottom: 6px; }
-.ask-intro p, .ask-examples { font-size: var(--fs-md); }
-.ask-bubble { margin: 8px 0 18px auto; max-width: 70%; background: var(--bg-2); border-radius: var(--r-l); padding: 10px 14px; font-size: var(--fs-base); overflow-wrap: anywhere; }
-.ask-answer { margin: 16px 0 26px; font-size: 14.5px; }
-.ask-summary { margin-bottom: var(--sp-2); font-weight: 400; }
-.ask-summary li { padding-left: 0 !important; }
-.ask-summary li > span:first-child { display: none; }
-.ask-rows { display: flex; flex-direction: column; margin: 10px 0; gap: 2px; }
-.ask-row { padding: var(--sp-2) 0; border-bottom: 1px solid var(--line-soft); }
-.ask-row-main { display: flex; align-items: center; gap: var(--sp-2); flex-wrap: wrap; }
-.ask-api, .ask-citation { display: flex; gap: 7px; align-items: center; text-align: left; min-width: 0; border-radius: var(--r-s); }
-.ask-api { padding: 3px 2px; max-width: 100%; }
-.ask-api:hover, .ask-citation:hover, .ask-examples > button:hover { background: var(--bg-2); }
-.ask-api:focus-visible, .ask-citation:focus-visible, .ask-location button:focus-visible, .ask-show:focus-visible, .ask-examples button:focus-visible, .ask-disclosure summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
-.ask-path { font-family: var(--mono); font-size: var(--fs-sm); overflow-wrap: anywhere; }
-.ask-service, .ask-arrow { color: var(--tx-3); font-size: var(--fs-xs); }
-.ask-arrow { font-size: 15px; }
-.ask-location { display: block; max-width: 100%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: var(--tx-3); font-family: var(--mono); font-size: var(--fs-xs); margin: 3px 0 0 2px; }
-.ask-location button { color: inherit; text-align: left; }
-.ask-location button:hover { text-decoration: underline; }
-.ask-citation { padding: 7px 4px; flex-wrap: wrap; }
-.ask-citation .ask-location { flex-basis: 100%; }
-.ask-show { align-self: flex-start; color: var(--tx-2); padding: 8px 2px; font-size: var(--fs-sm); }
-.ask-disclosure { margin-top: var(--sp-3); color: var(--tx-3); font-size: var(--fs-sm); }
-.ask-disclosure summary { cursor: pointer; }
-.ask-disclosure > p, .ask-detail { margin: 8px 0; }
-.ask-metadata { font-size: var(--fs-xs); }
-.ask-attention { color: var(--off); }
-.ask-thinking { color: var(--tx-3); font-size: var(--fs-md); margin: 16px 0; }
-.ask-composer { margin-top: 18px; }
-.ask-examples { display: flex; flex-direction: column; align-items: flex-start; gap: 5px; margin-top: var(--sp-4); color: var(--tx-3); }
-.ask-examples > button { text-align: left; border-radius: var(--r-s); padding: 5px 2px; }
-.ask-footnote { font-size: var(--fs-xs); margin-top: var(--sp-3); }
-.ask-row-highlight { background: var(--bg-2); border-radius: var(--r-s); }
-.ask-graph { margin: 4px 0 8px; }
-.ask-graph-toggle { padding-left: 2px; }
-.ask-graph-slot { margin: 6px 0 10px; border: 1px solid var(--line-soft); border-radius: var(--r-m); background: var(--bg-1); padding: 10px; }
-.ask-graph-scroll { overflow-x: auto; overflow-y: hidden; }
-.ask-graph-canvas { position: relative; margin: 0 auto; }
-.ask-graph-edges { position: absolute; left: 0; top: 0; overflow: visible; pointer-events: none; }
-.ask-graph-edge.include { stroke-dasharray: 4 4; }
-.ask-graph-count { fill: var(--tx-2); font-size: 10px; font-family: var(--mono); }
-.ask-graph-bar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-top: 8px; }
-.ask-graph-note { color: var(--tx-3); font-size: var(--fs-sm); margin: 4px 0 8px; }
-.ask-graph-pick { display: flex; flex-wrap: wrap; gap: 6px; }
-.flow-shell.embedded { flex-direction: column; }
-.flow-shell.embedded .inspector { width: 100%; }
-.ask-graph-node:focus-visible, .ask-graph-toggle:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
-@media (max-width: 600px) {
-  .ask-bubble { max-width: 90%; }
-  .ask-api { flex-wrap: wrap; row-gap: var(--sp-1); }
-  .ask-service { flex-basis: 100%; overflow-wrap: anywhere; }
+/* Rows of the function table, which stand in groups and open a function */
+.fn-row {
+  cursor: pointer;
+}
+
+.fn-row:hover {
+  background: var(--bg-hover);
+}
+
+.fn-row.on {
+  background: var(--bg-3);
+}
+
+/* Flow of calls: cards and connectors on a canvas that pans and zooms */
+.flow-box {
+  padding: var(--sp-2);
+  border: 1px solid var(--line-soft);
+  border-radius: var(--r-m);
+  background: var(--bg-1);
+}
+
+.flow-scale {
+  min-width: 4ch;
+  text-align: center;
+}
+
+.flow-view {
+  position: relative;
+  overflow: hidden;
+  border-radius: var(--r-s);
+  cursor: grab;
+  touch-action: none;
+  user-select: none;
+}
+
+.flow-view:active {
+  cursor: grabbing;
+}
+
+.flow-world {
+  position: absolute;
+  top: 0;
+  left: 0;
+  transform-origin: 0 0;
+}
+
+.flow-head {
+  position: absolute;
+  top: 0;
+}
+
+.flow-place {
+  position: absolute;
+}
+
+.flow-card {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 3px;
+  width: 100%;
+  height: 100%;
+  padding: 0 var(--sp-3);
+  border: 1px solid var(--line);
+  border-radius: var(--r-m);
+  background: var(--bg-2);
+  box-shadow: var(--shadow-raised);
+  font-size: var(--fs-sm);
+  text-align: left;
+  transition: opacity var(--dur), border-color var(--dur-fast);
+}
+
+.flow-card:hover {
+  border-color: var(--tx-3);
+}
+
+.flow-card.center,
+.flow-card.selected {
+  border-color: var(--accent);
+}
+
+.flow-card.selected {
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 45%, transparent), var(--shadow-pop);
+}
+
+.flow-card.faded {
+  opacity: 0.28;
+}
+
+.flow-card:has(+ .flow-open) {
+  padding-right: 40px;
+}
+
+.flow-open {
+  position: absolute;
+  top: calc(50% - 12px);
+  right: var(--sp-2);
+}
+
+.flow-sub {
+  color: var(--tx-3);
+  font-size: var(--fs-xs);
+}
+
+/* Connectors. The path runs in the direction of the call. */
+.flow-edges {
+  position: absolute;
+  top: 0;
+  left: 0;
+  overflow: visible;
+  pointer-events: none;
+}
+
+.flow-edge {
+  --flow: var(--tx-3);
+  fill: none;
+  pointer-events: auto;
+  stroke-width: 1.5;
+}
+
+.flow-edge.call {
+  --flow: var(--accent);
+}
+
+.flow-edge.code {
+  --flow: var(--info);
+}
+
+.flow-base {
+  stroke: color-mix(in srgb, var(--flow) 45%, var(--line));
+}
+
+.meta > .flow-base,
+.dashed > .flow-base {
+  stroke-dasharray: 5 5;
+}
+
+.flow-dash {
+  stroke: var(--flow);
+  stroke-dasharray: 6 14;
+  animation: flow-dash 1.1s linear infinite;
+}
+
+@keyframes flow-dash {
+  to {
+    stroke-dashoffset: -20;
+  }
+}
+
+.flow-packet {
+  fill: var(--flow);
+}
+
+.flow-arrow {
+  fill: var(--tx-3);
+}
+
+.flow-count {
+  fill: var(--tx-2);
+  font-family: var(--mono);
+  font-size: var(--fs-2xs);
+}
+
+/* The rows of an answer as a drawing */
+.ask-flow {
+  position: relative;
+  margin: 0 auto;
 }
 
 /* Workspace graph. The two node columns share their row order, so calls
    within a group read horizontally and cross-group calls change rows. */
 .workspace-page{container-type:inline-size}
-.workspace-page .filter-q{max-width:100%;min-width:0}
 .workspace-body{display:grid;gap:var(--sp-3);padding-top:var(--sp-3);grid-template-columns:minmax(0,1fr)}
 .workspace-limits,.workspace-evidence{font-size:var(--fs-sm);overflow-wrap:anywhere}
 .workspace-limits summary,.workspace-site summary{cursor:pointer;color:var(--tx-2)}
@@ -304,8 +229,10 @@ button.chip.cite:hover{color:var(--tx);border-color:var(--tx-3)}
 .workspace-edge{cursor:pointer}
 .workspace-edge.faint{opacity:.18}
 .workspace-edge:hover,.workspace-edge:focus-visible{opacity:1}
-.workspace-edge:hover .gedge-base,.workspace-edge:focus-visible .gedge-base{stroke:var(--tx);stroke-width:3}
-.workspace-evidence.inspector{width:100%;min-width:0;animation:none}
+.workspace-edge:hover .flow-base,.workspace-edge:focus-visible .flow-base{stroke:var(--tx);stroke-width:3}
+.workspace-evidence{display:flex;flex-direction:column;min-width:0;gap:var(--sp-2);
+  border:1px solid var(--line);border-radius:var(--r-m);padding:var(--sp-3);overflow:auto}
+.workspace-sites{min-height:0;overflow:auto}
 .workspace-actions{margin-top:var(--sp-2)}
 .workspace-site{border-top:1px solid var(--line);padding:var(--sp-3) 0;
   display:flex;flex-direction:column;align-items:flex-start;gap:var(--sp-1)}
@@ -317,36 +244,5 @@ button.chip.cite:hover{color:var(--tx);border-color:var(--tx-3)}
   .workspace-shell{grid-template-columns:minmax(0,1fr);height:auto;grid-template-rows:auto auto}
   .workspace-flow{max-height:55dvh}
   .workspace-grid{min-width:300px}
-  .workspace-evidence.inspector{max-height:70dvh}
-}
-
-/* Outbound API inventory. The disclosure and graph action are separate controls. */
-.consumed{container-type:inline-size}
-.consumed-body{padding-top:14px}
-.consumed .section-h{overflow-wrap:anywhere}
-.consumed-filters .field{width:auto;max-width:100%;margin:0}
-.consumed-filters input.field{flex:1 1 300px;min-width:0}
-.consumed-filters select.field{appearance:auto;max-width:min(240px,100%);text-overflow:ellipsis}
-.consumed-status{margin:12px 0}
-.card.consumed-list{padding:3px 10px}
-.consumed-target+.consumed-target{border-top:1px solid var(--line-soft)}
-.consumed-target>.row{border-radius:var(--r-s)}
-.consumed-toggle{display:grid;grid-template-columns:16px minmax(0,1.7fr) minmax(0,1fr) auto;
-  align-items:center;gap:12px;padding:10px 6px;text-align:left;font-size:var(--fs-sm)}
-.consumed-toggle>.row{min-width:0}
-.consumed-toggle>.row .mono{font-size:var(--fs-md)}
-.consumed-toggle>svg{color:var(--tx-3)}
-.consumed-toggle[aria-expanded="true"]>svg{color:var(--accent)}
-.consumed-evidence{padding:10px 14px;margin-bottom:8px;background:var(--bg-1);border-radius:var(--r-s)}
-.consumed-evidence ul{margin:0;padding:0;list-style:none}
-.consumed-site{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;line-height:1.65;padding:7px 0}
-.consumed-site+.consumed-site{border-top:1px solid var(--line-soft)}
-.consumed-symbol{color:var(--accent);overflow-wrap:anywhere;text-align:left}
-.consumed-symbol:hover{text-decoration:underline}
-.consumed-symbol svg{vertical-align:middle}
-@container (max-width:760px) {
-  .consumed-site{grid-template-columns:1fr;gap:4px}
-  .consumed-toggle{grid-template-columns:15px minmax(0,1fr) auto;gap:4px 8px}
-  .consumed-toggle>.truncate{grid-column:2;grid-row:2}
-  .consumed-toggle>span:last-child{grid-column:3;grid-row:1}
+  .workspace-evidence{max-height:70dvh}
 }

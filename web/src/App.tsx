@@ -1,20 +1,17 @@
-/* Axon web — observability-style service & API catalog.
-   The dashboard chrome is a copy of Arc's UI/platform App: Sidebar +
-   TopBar + ⌘K Palette composed from ../base + ../components, crumb/body
-   routing, stored theme + Colour hue, ⌘⇧L theme toggle. The main build
-   reads /api/v1 via @client (live-client) and shows an honest
-   "API unreachable" state when the server is down. Demo is a separate
-   build (`--mode demo`) that swaps @client for the fixture dataset. */
-import React, { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import {
-  DEFAULT_HUE, THEME_HUE_STORAGE_KEY, THEME_STORAGE_KEY, applyTheme, clampHue,
-  useStoredState, type Theme,
-} from "@base";
-import { Palette, Sidebar, TopBar, palIcons, type PalGroup } from "@components";
-import type { GNode, Route } from "@base/types";
+  AppShell, ErrorBoundary, LinkProvider, PageMetadata, ShortcutsDialog, StatusLabel, TopBar, useHotkeys,
+  useResource, useTheme, type Crumb, type Resource,
+} from "@arc-ui/react";
+import {
+  AppSidebar, NavigationContext, PAGES, PAGE_KINDS, SHORTCUTS, pageTitle, type Connection, type Navigation,
+  type PageKind,
+} from "@components";
 import { nodeLabel } from "@base/catalog";
 import { parseRoute, resolveRoute, routeUrl } from "@base/routing";
+import type { GNode } from "@base/types";
 import * as api from "@client";
+import { Palette } from "./Palette";
 import { ServicesPage } from "./pages/ServicesPage";
 import { ServicePage } from "./pages/ServicePage";
 import { ConsumedPage } from "./pages/ConsumedPage";
@@ -25,153 +22,123 @@ import { AskPage } from "./pages/AskPage";
 import { FunctionsPage } from "./pages/FunctionsPage";
 import { ImpactPage, OnboardPage } from "./pages/ToolsPages";
 
-export function App(): React.ReactElement {
-  const [connected, setConnected] = useState(false);
-  const [collapsed, setCollapsed] = useState(() => window.matchMedia("(max-width: 680px)").matches);
-  const [palette, setPalette] = useState(false);
-  const [theme, setTheme] = useStoredState<Theme>(THEME_STORAGE_KEY, "dark");
-  const [hueRaw, setHueRaw] = useStoredState(THEME_HUE_STORAGE_KEY, String(DEFAULT_HUE));
-  const hue = clampHue(Number(hueRaw) || DEFAULT_HUE);
-  const setHue = (h: number) => setHueRaw(String(clampHue(h)));
-  const [route, setRoute] = useState<Route>(() => parseRoute(window.location));
-  const [tick, setTick] = useState(0);
-  const [services, setServices] = useState<GNode[]>([]);
-  const [apis, setApis] = useState<GNode[]>([]);
+function connectionOf({ loading, error }: Resource<GNode[]>): Connection {
+  if (__AXON_DEMO__) return { tone: "risk", label: "Demo data", detail: "Fixture graph. The API is not in use." };
+  if (loading) return { label: "Connecting…", detail: "Waiting for an answer from /api/v1." };
+  return error
+    ? { tone: "risk", label: "API unreachable", detail: "Start axon-server, then reconnect." }
+    : { tone: "ok", label: "Live API", detail: "/api/v1 is reachable." };
+}
 
-  useEffect(() => applyTheme(theme, hue), [theme, hue]); // system = no data-theme attribute
-  useEffect(() => {
-    const h = (e: KeyboardEvent) => {
-      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") { e.preventDefault(); setPalette(p => !p); }
-      if ((e.metaKey || e.ctrlKey) && e.shiftKey && e.key.toLowerCase() === "l")
-        setTheme(theme === "light" ? "dark" : "light");
-    };
-    addEventListener("keydown", h); return () => removeEventListener("keydown", h);
-  }, [theme, setTheme]);
+/** Catalog data, the address and the frame around every page. */
+export function App() {
+  const [route, setRoute] = useState(() => parseRoute(window.location));
+  /** Counts the reconnects. Pages load their own data again after each. */
+  const [revision, setRevision] = useState(0);
+  const [dialog, setDialog] = useState<"palette" | "shortcuts">();
+  const theme = useTheme();
+  const services = useResource("services", api.fetchServices);
+  const apis = useResource("apis", () => api.fetchApis());
+  const connection = connectionOf(services);
 
-  useEffect(() => {
-    let live = true;
-    api.probe().then((ok) => { if (live) setConnected(ok); });
-    return () => { live = false; };
-  }, [tick]);
-  useEffect(() => {
-    let live = true;
-    api.fetchServices().then((s) => { if (live) setServices(s); }).catch(() => undefined);
-    api.fetchApis().then((a) => { if (live) setApis(a); }).catch(() => undefined);
-    return () => { live = false; };
-  }, [tick]);
-
-  const bump = useCallback(() => setTick((t) => t + 1), []);
-  const go = useCallback((next: Route, replace = false) => {
-    const resolved = resolveRoute(next, route, services, apis);
-    const url = routeUrl(resolved);
-    if (url !== window.location.pathname + window.location.search)
-      window.history[replace ? "replaceState" : "pushState"](null, "", url);
-    setRoute(resolved);
-  }, [route, services, apis]);
   useEffect(() => {
     const restore = () => setRoute(parseRoute(window.location));
     window.addEventListener("popstate", restore);
     return () => window.removeEventListener("popstate", restore);
   }, []);
-  const openApi = useCallback((id: string) => go({ kind: "api", id }), [go]);
-  const scopedServices = route.repo ? services.filter(s => s.repo_id === route.repo) : services;
-  const scopedApis = route.repo ? apis.filter(a => a.repo_id === route.repo) : apis;
-  const repos = [...new Set(services.map((s) => s.repo_id).filter(Boolean))];
+  const open = useCallback((address: string, replace = false) => {
+    if (address !== window.location.pathname + window.location.search)
+      window.history[replace ? "replaceState" : "pushState"](null, "", address);
+    setRoute(parseRoute(window.location));
+  }, []);
+  const navigation = useMemo((): Navigation => {
+    const href: Navigation["href"] = (next) => routeUrl(resolveRoute(next, route, services.data ?? [], apis.data ?? []));
+    return { route, href, go: (next, replace) => open(href(next), replace) };
+  }, [route, services.data, apis.data, open]);
+  const { href, go } = navigation;
 
-  const paletteGroups = (q: string): PalGroup[] => {
-    const has = (n: string) => !q || n.toLowerCase().includes(q);
-    return [
-      { name: "Suggestions", items: [
-        { icon: palIcons.agent, name: "Ask Axon…", run: () => go({ kind: "ask" }) },
-        { icon: palIcons.plus, name: "Index a repo", run: () => go({ kind: "services" }) },
-        { icon: palIcons.project, name: "Onboard a repo", run: () => go({ kind: "onboard" }) },
-        { icon: theme === "light" ? palIcons.moon : palIcons.sun,
-          name: theme === "light" ? "Switch to dark mode" : "Switch to light mode",
-          kbd: "⌘ ⇧ L", run: () => setTheme(theme === "light" ? "dark" : "light") },
-        { icon: palIcons.sun, name: "Colour theme — a hint of your colour",
-          run: () => setTheme("colour") },
-        { icon: palIcons.side, name: "Toggle sidebar", kbd: "[",
-          run: () => setCollapsed(!collapsed) },
-      ].filter(i => has(i.name)) },
-      { name: "Services", items: services.filter(s => has(s.service_id)).map(s => ({
-        icon: palIcons.project, name: s.service_id, sub: s.repo_id,
-        right: `${s.api_count ?? 0} APIs`,
-        run: () => go({ kind: "service", id: s.service_id, repo: s.repo_id }) })) },
-      { name: q ? "APIs" : "APIs in catalog", items: apis
-        .filter(a => has(nodeLabel(a)) || has(`${a.repo_id}::${a.service_id}`))
-        .slice(0, q ? 10 : 5).map(a => ({
-          icon: a.props.deprecated === "true" ? palIcons.done : palIcons.todo,
-          name: nodeLabel(a), sub: `${a.repo_id}::${a.service_id}`, right: a.props.operation_id,
-          run: () => go({ kind: "api", id: a.id }) })) },
-      { name: "Navigation", items: [
-        { icon: palIcons.agent, name: "Go to Ask Axon", kbd: "G A", run: () => go({ kind: "ask" }) },
-        { icon: palIcons.project, name: "Go to Workspace graph", run: () => go({ kind: "workspace" }) },
-        { icon: palIcons.project, name: "Go to Services", kbd: "G S", run: () => go({ kind: "services" }) },
-        { icon: palIcons.project, name: "Go to API catalog", kbd: "G C", run: () => go({ kind: "apis" }) },
-        { icon: palIcons.project, name: "Go to APIs consumed", run: () => go({ kind: "consumed" }) },
-        { icon: palIcons.search, name: "Go to Function → APIs", run: () => go({ kind: "function" }) },
-        { icon: palIcons.project, name: "Go to PR impact", run: () => go({ kind: "impact" }) },
-        { icon: palIcons.ws, name: "Go to Onboard repo", run: () => go({ kind: "onboard" }) },
-        ...(__AXON_DEMO__ ? [] : [{ icon: palIcons.settings, name: "Reconnect to API", run: bump }]),
-      ].filter(i => has(i.name)) },
-    ];
+  const reconnect = () => {
+    services.refresh();
+    apis.refresh();
+    setRevision((count) => count + 1);
+  };
+  const openShortcuts = () => setDialog("shortcuts");
+  const closeDialog = () => setDialog(undefined);
+  // Pressed again, it closes the palette. It never opens it above another dialog.
+  const searching = dialog === "palette";
+  useHotkeys({
+    "mod+k": () => setDialog(searching ? undefined : "palette"),
+    "mod+shift+l": theme.toggle,
+  }, { inDialogs: searching });
+  useHotkeys({
+    "?": openShortcuts,
+    ...Object.fromEntries(PAGE_KINDS.flatMap((kind) => {
+      const { shortcut } = PAGES[kind];
+      return shortcut ? [[shortcut, () => go({ kind })]] : [];
+    })),
+  });
+
+  const inRepo = (nodes: Resource<GNode[]>) =>
+    route.repo ? { ...nodes, data: nodes.data?.filter((node) => node.repo_id === route.repo) } : nodes;
+  const scopedServices = inRepo(services);
+  const repos = new Set(services.data?.map((service) => service.repo_id).filter(Boolean));
+  const repo = route.repo || (repos.size === 1 ? [...repos][0] : undefined);
+
+  const endpoint = route.kind === "api" ? apis.data?.find((a) => a.id === route.id) : undefined;
+  const crumb = (kind: PageKind, label = pageTitle(kind)): Crumb => ({ label, href: href({ kind }) });
+  const crumbs = (): Crumb[] => {
+    switch (route.kind) {
+      case "service": return [crumb("services"), { label: route.id }];
+      case "api": return [crumb("apis", PAGES.apis.label), { label: endpoint ? nodeLabel(endpoint) : "API" }];
+      case "apis":
+      case "consumed":
+        if (route.service) return [crumb(route.kind, PAGES[route.kind].label), { label: route.service }];
+    }
+    return [crumb(route.kind)];
+  };
+  const trail = crumbs();
+  // Filters are not part of it: a page that is filtered stays the same page.
+  const pageKey = JSON.stringify([route.kind, route.repo, "id" in route && route.id, "service" in route && route.service]);
+
+  const page = () => {
+    switch (route.kind) {
+      case "services": return <ServicesPage services={scopedServices} apis={inRepo(apis)} onIndexed={reconnect} />;
+      case "service": return <ServicePage id={route.id} services={scopedServices} apis={inRepo(apis)} />;
+      case "apis": return <ApisPage key={route.repo} repo={route.repo} service={route.service}
+        services={scopedServices.data ?? []} revision={revision} />;
+      case "consumed": return <ConsumedPage key={route.repo} route={route} services={scopedServices.data ?? []} revision={revision} />;
+      case "api": return <ApiPage key={route.id} id={route.id} repo={route.repo} revision={revision} />;
+      case "workspace": return <WorkspacePage route={route} refresh={revision} go={go} />;
+      case "ask": return <AskPage key={route.q} initial={route.q} />;
+      case "function": return <FunctionsPage key={route.repo} route={route}
+        multiRepo={!route.repo && repos.size > 1} revision={revision} />;
+      case "impact": return <ImpactPage />;
+      case "onboard": return <OnboardPage />;
+    }
   };
 
-  const ws = route.repo || (repos.length === 1 ? repos[0] : "Axon");
-  let crumb: string[] = [ws, "API catalog"];
-  let body: React.ReactNode = null;
-  if (route.kind === "services") {
-    crumb = [ws, "Services"];
-    body = <ServicesPage services={scopedServices} apis={scopedApis} go={go} bump={bump} />;
-  } else if (route.kind === "service") {
-    crumb = [ws, "Services", route.id];
-    body = <ServicePage id={route.id} services={scopedServices} apis={scopedApis}
-      go={go} openApi={openApi} />;
-  } else if (route.kind === "apis") {
-    crumb = route.service ? [ws, "APIs", route.service] : [ws, "API catalog"];
-    body = <ApisPage key={route.repo ?? "all"} repo={route.repo ?? ""} service={route.service ?? ""} services={scopedServices}
-      goConsumed={() => go({ kind: "consumed", service: route.service })}
-      openApi={openApi} goService={(id, repo) => go({ kind: "service", id, repo })} />;
-  } else if (route.kind === "consumed") {
-    crumb = [ws, "APIs consumed", ...(route.service ? [route.service] : [])];
-    body = <ConsumedPage key={JSON.stringify([route.repo, route.service, tick])}
-      route={route} services={scopedServices} go={go} openApi={openApi} />;
-  } else if (route.kind === "api") {
-    const ep = apis.find((a) => a.id === route.id);
-    crumb = [ws, "APIs", ep ? nodeLabel(ep) : "API"];
-    body = <ApiPage key={route.id} repo={route.repo} id={route.id} refresh={tick} openApi={openApi} go={go} />;
-  } else if (route.kind === "workspace") {
-    crumb = ["Axon", "Workspace graph"];
-    body = <WorkspacePage route={route} refresh={tick} go={go} />;
-  } else if (route.kind === "ask") {
-    crumb = [ws, "Ask Axon"];
-    body = <AskPage key={route.q ?? "ask"} initial={route.q ?? ""}
-      openApi={openApi} go={go} />;
-  } else if (route.kind === "function") {
-    crumb = [ws, "Function → APIs"];
-    body = <FunctionsPage route={route} multiRepo={!route.repo && repos.length > 1} go={go} openApi={openApi} />;
-  } else if (route.kind === "impact") {
-    crumb = [ws, "PR impact"];
-    body = <ImpactPage />;
-  } else if (route.kind === "onboard") {
-    crumb = [ws, "Onboard repo"];
-    body = <OnboardPage />;
-  }
-
   return (
-    <div style={{ display: "flex", height: "100%" }}>
-      <Sidebar services={services} apis={apis} repos={repos}
-        route={route} go={go} connected={connected}
-        collapsed={collapsed} theme={theme} setTheme={setTheme} hue={hue} setHue={setHue}
-        onPalette={() => setPalette(true)} onReconnect={bump} />
-      <main style={{ flex: 1, display: "flex", flexDirection: "column", minWidth: 0, background: "var(--bg-1)", borderRadius: "12px 0 0 0" }}>
-        <TopBar crumb={crumb} collapsed={collapsed} setCollapsed={setCollapsed}
-          onPalette={() => setPalette(true)} right={
-            <span className={`chip ${connected && !__AXON_DEMO__ ? "tone-ok" : "tone-risk"}`}>
-              {__AXON_DEMO__ ? "● demo data" : connected ? "● live" : "○ API unreachable"}</span>} />
-        {body}
-      </main>
-      {palette && <Palette onClose={() => setPalette(false)} groups={q => paletteGroups(q)} />}
-    </div>
+    <LinkProvider navigate={open}>
+      <NavigationContext.Provider value={navigation}>
+        <AppShell
+          storageKey="axon-sidebar"
+          sidebar={<AppSidebar services={services.data ?? []} apis={apis.data} connection={connection}
+            onReconnect={reconnect} onShortcuts={openShortcuts} />}
+        >
+          <PageMetadata
+            title={route.kind === "api" && !endpoint && apis.loading ? undefined
+              : [...trail.map(({ label }) => label).reverse(), route.repo].filter(Boolean).join(" · ")}
+            appName="Axon" routeKey={pageKey} />
+          <TopBar crumbs={[{ label: repo ?? "Axon", href: href({ kind: "apis" }) }, ...trail]}
+            onSearch={() => setDialog("palette")}>
+            <StatusLabel tone={connection.tone} busy={services.loading}>{connection.label}</StatusLabel>
+          </TopBar>
+          <ErrorBoundary resetKey={pageKey}>{page()}</ErrorBoundary>
+          {searching && <Palette services={services.data ?? []} apis={apis.data ?? []}
+            onClose={closeDialog} onShortcuts={openShortcuts} onReconnect={reconnect} />}
+          {dialog === "shortcuts" && <ShortcutsDialog groups={SHORTCUTS} onClose={closeDialog} />}
+        </AppShell>
+      </NavigationContext.Provider>
+    </LinkProvider>
   );
 }
