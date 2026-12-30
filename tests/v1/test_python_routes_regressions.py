@@ -107,6 +107,61 @@ def later(): pass
     ]
 
 
+def test_fastapi_app_router_requires_an_intact_application_binding():
+    source = """import fastapi as fa
+from other import Service
+def ready(): pass
+app = fa.FastAPI()
+app.router.add_api_route(path="/yes", endpoint=ready)
+def register(app):
+    app.router.add_api_route("/shadowed", ready)
+router = fa.APIRouter()
+router.router.add_api_route("/not-an-app", ready)
+service = Service()
+service.router.add_api_route("/unrelated", ready)
+app.router = service.router
+app.router.add_api_route("/replaced", ready)
+app = fa.FastAPI()
+app.router.add_api_route("/new-app", ready)
+"""
+    routes = parse_python("svc/api.py", source).routes
+    assert [(r.path, r.method, r.router) for r in routes] == [
+        ("/yes", "GET", "app"),
+        ("/new-app", "GET", "app"),
+    ]
+
+
+def test_app_router_ignores_shadowed_targets_and_alias_writes():
+    source = """from fastapi import FastAPI
+def ready(): pass
+app = FastAPI()
+for app in others:
+    app.router.add_api_route("/loop", ready)
+app = FastAPI()
+app, tag = pair
+app.router.add_api_route("/unpacked", ready)
+app = FastAPI()
+with manager as app:
+    app.router.add_api_route("/context", ready)
+app = alias = FastAPI()
+alias.router = foreign
+app.router.add_api_route("/alias-write", ready)
+app = FastAPI()
+alias = app
+alias.router = foreign
+app.router.add_api_route("/copied-alias-write", ready)
+app = FastAPI()
+[app.router.add_api_route("/comprehension", ready) for app in others]
+register = lambda app: app.router.add_api_route("/lambda", ready)
+app.router.add_api_route("/original", ready)
+try:
+    run()
+except Exception as app:
+    app.router.add_api_route("/except", ready)
+"""
+    assert [r.path for r in parse_python("svc/api.py", source).routes] == ["/original"]
+
+
 def test_fastapi_explicit_registrations_skip_unknown_receivers_and_arguments():
     facts = parse_python(
         "catalog/routes.py",

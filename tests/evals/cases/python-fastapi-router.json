@@ -2,7 +2,7 @@
   "id": "python-fastapi-router",
   "language": "python",
   "framework": "fastapi",
-  "variant": "Decorated and explicitly registered routes, nested mounts and imported handlers",
+  "variant": "Decorators, app.router registrations, nested router mounts and imported handlers",
   "repo": "evals/python-fastapi-router",
   "services": ["catalog", "orders"],
   "source_files": 3,
@@ -54,6 +54,15 @@
     },
     {
       "service": "orders",
+      "method": "GET",
+      "path": "/ready",
+      "handler": "check_catalog",
+      "framework": "fastapi",
+      "source": "code",
+      "operation_id": "readyProbe"
+    },
+    {
+      "service": "orders",
       "method": "POST",
       "path": "/orders",
       "handler": "create_order",
@@ -76,13 +85,17 @@
       "to": "catalog:GET /v1/catalog/items/{item_id}"
     },
     {
+      "from": "orders:GET /ready",
+      "to": "catalog:GET /v1/catalog/items/{item_id}"
+    },
+    {
       "from": "orders:POST /orders",
       "to": "catalog:PUT /v1/catalog/items/{item_id}"
     }
   ],
   "service_map": [
     { "from": "catalog", "to": "external:POST https://audit.example.test/deletions/{item_id}", "count": 1 },
-    { "from": "orders", "to": "catalog", "count": 3 }
+    { "from": "orders", "to": "catalog", "count": 4 }
   ],
   "unresolved_count": 1
 }

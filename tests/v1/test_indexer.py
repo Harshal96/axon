@@ -60,6 +60,9 @@ router = APIRouter(prefix="/v1")
 
 async def status(): return {"ok": True}
 
+def ready(): return {"ready": True}
+
+api.router.add_api_route("/ready", ready, methods=["GET", "POST"], operation_id="readyProbe")
 router.add_api_route("/status", status, methods=["GET", "POST"], operation_id="statusProbe")
 
 @router.get("/control")
@@ -80,20 +83,29 @@ api.include_router(router=router)
             route.endpoint.__name__,
             route.operation_id or route.endpoint.__name__,
         )
-        for route in namespace["router"].routes
+        for route in [*api.router.routes, *namespace["router"].routes]
         if isinstance(route, APIRoute)
         for method in route.methods
     }
     with TestClient(api) as client:
         for method, path in runtime:
             assert client.request(method, path).status_code == 200
-    assert set(runtime) == {("get", "/v1/status"), ("post", "/v1/status"), ("get", "/v1/control")}
+    assert set(runtime) == {
+        ("get", "/ready"),
+        ("post", "/ready"),
+        ("get", "/v1/status"),
+        ("post", "/v1/status"),
+        ("get", "/v1/control"),
+    }
     snapshot, _ = index_repo(str(tmp_path))
     indexed = {}
     for ep in snapshot.by_kind(NodeKind.API_ENDPOINT):
         handler = snapshot.handler_of(ep.id)
         assert handler is not None and handler.file == "svc/routes.py"
         assert "def " + handler.name + "(" in source.splitlines()[handler.line_start - 1]
+        if ep.props["path"] == "/ready":
+            assert ep.file == "svc/routes.py"
+            assert "api.router.add_api_route(" in source.splitlines()[ep.line_start - 1]
         indexed[ep.props["method"].lower(), ep.props["path"]] = (
             handler.name,
             ep.props["operation_id"],
